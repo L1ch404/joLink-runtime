@@ -1,0 +1,9 @@
+// Older Gradle versions lack the per-task --rerun option. Leave prerequisites alone.
+def target = System.getProperty("jolink.testTask")
+allprojects {
+    tasks.withType(org.gradle.api.tasks.testing.Test).all { task ->
+        if (task.path == target || task.name == target) {
+            task.outputs.upToDateWhen { false }
+        }
+    }
+}

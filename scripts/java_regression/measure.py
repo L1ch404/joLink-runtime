@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from xml.etree import ElementTree
@@ -119,7 +120,7 @@ class Memory:
             m = re.search(r"jdt\.build\.(started|finished) build_id=(\w+)", line)
             if not m:
                 continue
-            fields = dict(re.findall(r"\b(worker_pid|actual|compiled_sources|errors)=(\w+)", line))
+            fields = dict(re.findall(r"\b(worker_pid|actual|compiled_sources|main_compiled|test_compiled|errors)=(\w+)", line))
             stamp = datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f").timestamp()
             if m[1] == "started":
                 starts[m[2]] = stamp, int(fields["worker_pid"])
@@ -178,7 +179,12 @@ def terminate(pid):
             pass
 
 
-def native_command(case, tree, offline):
+def daemon_registry(tree):
+    # A sibling of the disposable checkout, never a user's Gradle home.
+    return tree.with_name(tree.name + "-daemons").resolve()
+
+
+def native_command(case, tree, offline, *, benchmark=False, operation="test"):
     project = tree / case.root
     maven = case.build == "maven"
     wrapper = ("mvnw" if maven else "gradlew") + ((".cmd" if maven else ".bat") if os.name == "nt" else "")
@@ -187,25 +193,42 @@ def native_command(case, tree, offline):
     command = [str(tool) if tool else ("mvn" if maven else "gradle")]
     if tool and os.name != "nt" and not os.access(tool, os.X_OK):
         command.insert(0, "sh")
+    if benchmark and not maven:
+        command.append(f"-Dorg.gradle.daemon.registry.base={daemon_registry(tree)}")
+        if operation == "stop":
+            return [*command, "--stop"]
     if offline:
         command.append("--offline")
     if maven:
         command += ["-B", "-ntp"]
         if case.module != ".":
-            command += ["-pl", case.module, "-am", "-Dsurefire.failIfNoSpecifiedTests=false"]
+            command += ["-pl", case.module, "-am"]
+            if operation != "compile":
+                command.append("-Dsurefire.failIfNoSpecifiedTests=false")
+        if operation == "compile":
+            return [*command, *case.flags, "compile"]
         selectors = ",".join((*case.native_extra_tests, case.test))
         return [*command, *case.flags, "-Dtest=" + selectors, case.phase]
     task = case.native_task or case.task or (":" + case.module.replace("/", ":") + ":test" if case.module != "." else ":test")
-    from jolink_runtime.launch.gradle_probe import gradle_arguments
+    from jolink_runtime.launch.gradle_probe import gradle_arguments, wrapper_version
 
     # Wrapper scripts do not interpret GRADLE_ARGS. Give both lanes the same repositories.
     user_args = gradle_arguments(project)
-    return [*command, "--console=plain", "--no-build-cache", "--no-daemon", "--no-scan",
-            "-I", str(Path(__file__).with_name("compile-timing.gradle")), *user_args.argv(),
-            *case.flags, task, "--tests", case.test]
+    command += ["--console=plain", "--no-scan"]
+    if not benchmark:
+        command += ["--no-build-cache", "--no-daemon", "-I", str(Path(__file__).with_name("compile-timing.gradle"))]
+    command += [*user_args.argv(), *case.flags]
+    if operation == "compile":
+        return [*command, task.rpartition(":")[0] + ":classes"]
+    if operation == "rerun":
+        version = wrapper_version(project)
+        if version and tuple(map(int, version.split(".")[:2])) >= (7, 6):
+            return [*command, task, "--rerun", "--tests", case.test]
+        command += ["-I", str(Path(__file__).with_name("rerun-test.gradle")), "-Djolink.testTask=" + task]
+    return [*command, task, "--tests", case.test]
 
 
-def xml_results(files, test):
+def xml_results(files, test, *, benchmark=False):
     counts = dict(tests=0, passed_count=0, failed_count=0, skipped_count=0)
     reports = set(files)
     for file in reports:
@@ -213,6 +236,10 @@ def xml_results(files, test):
         if file.parent.name == "junitreports" and file.parent.parent / file.name in reports:
             continue
         root = ElementTree.parse(file).getroot()
+        if benchmark:
+            version = root.find("./properties/property[@name='java.version']")
+            if version is not None and (match := re.match(r"(?:1\.)?(\d+)", version.get("value", ""))):
+                counts["test_jdk"] = int(match[1])
         for row in root.iter("testcase"):
             name = row.get("classname") or root.get("name", "")
             if name.split("$")[0] != test:
@@ -227,31 +254,34 @@ def xml_results(files, test):
     return counts
 
 
-def native(case, tree, env, log, options):
+def native(case, tree, env, log, options, *, operation="test"):
     project = tree / case.root
     module = project / case.module
     reports = module / ("target/surefire-reports" if case.build == "maven" else "build/test-results")
     def stamps():
         return {p: p.stat().st_mtime_ns for p in reports.rglob("TEST-*.xml")}
     before = stamps()
-    cmd = native_command(case, tree, options.offline)
-    if case.build == "maven":
+    benchmark = getattr(options, "benchmark", False)
+    cmd = native_command(case, tree, options.offline, benchmark=benchmark, operation=operation)
+    if case.build == "maven" and not benchmark:
         env = dict(env, MAVEN_OPTS=env.get("MAVEN_OPTS", "") + _MAVEN_CLOCK)
     with log.open("wb") as out:
         start = time.monotonic()
         process = subprocess.Popen(cmd, cwd=project, env=env, stdout=out, stderr=subprocess.STDOUT)
         try:
-            with Memory(process.pid) as memory:
+            with nullcontext() if benchmark else Memory(process.pid) as memory:
                 code = process.wait(options.timeout)
         finally:
             if process.poll() is None:
                 terminate(process.pid)
                 process.wait()
     elapsed = (time.monotonic() - start) * 1000
-    counts = xml_results([p for p, t in stamps().items() if before.get(p) != t], case.test)
+    if operation == "compile":
+        return dict(exit_code=code, command=cmd, wall_ms=round(elapsed, 2), passed=code == 0)
+    counts = xml_results([p for p, t in stamps().items() if before.get(p) != t], case.test, benchmark=benchmark)
     return dict(counts, exit_code=code, command=cmd, wall_ms=round(elapsed, 2),
                 passed=code == 0 and counts["passed_count"] > 0 and not counts["failed_count"],
-                **memory.metrics(native_log=log, system=case.build))
+                **(memory.metrics(native_log=log, system=case.build) if memory else {}))
 
 
 FIELDS = ("status", "test_run_id", "passed", "passed_count", "tests", "failed_count", "skipped_count",
@@ -261,24 +291,29 @@ FIELDS = ("status", "test_run_id", "passed", "passed_count", "tests", "failed_co
           "gradle_reason", "gradle_task", "gradle_dependency", "gradle_plugin")
 
 
-async def fast_test(session, case, tree, home, process, log, options, *, jdt_edit=False):
+async def fast_test(session, case, tree, home, process, log, options, *, jdt_edit=False, operation="test"):
     async def call(tool, **args):
         result = await session.call_tool(tool, {**args, "detail":True})
         if not result.structuredContent:
-            raise ValueError(f"MCP returned no structured Fast Test result: {str(result.content)[:300]}")
+            raise ValueError(f"MCP returned no structured {tool} result: {str(result.content)[:300]}")
         return result.structuredContent
 
     offset = log.stat().st_size
     # A small incremental build can finish in less than one normal sampling interval.
-    with Memory(process.pid, interval=0.005 if jdt_edit else 0.02) as memory:
+    benchmark = getattr(options, "benchmark", False)
+    memory = Memory(process.pid, interval=0.005 if jdt_edit else 0.02)
+    with nullcontext() if benchmark else memory:
         start = time.monotonic()
         try:
             async with asyncio.timeout(options.timeout):
-                result = await call("java_run_tests", project_path=str(tree / case.root), tests=[case.test],
-                                    **({"gradle_test_task": case.task} if case.task else {}))
+                if operation == "compile":
+                    result = await call("java_compile", project_path=str(tree / case.root / case.module), scope="main")
+                else:
+                    result = await call("java_run_tests", project_path=str(tree / case.root), tests=[case.test],
+                                        **({"gradle_test_task": case.task} if case.task else {}))
+                key = "compile_id" if operation == "compile" else "test_run_id"
                 while result.get("status") == "running":
-                    await asyncio.sleep(.3)
-                    result = await call("java_status", test_run_id=result["test_run_id"])
+                    result = await call("java_status", **{key:result[key]})
         except TimeoutError:
             result = {"status": "failed", "error_code": "REGRESSION_CALL_TIMEOUT"}
         elapsed = (time.monotonic() - start) * 1000
@@ -302,11 +337,15 @@ async def fast_test(session, case, tree, home, process, log, options, *, jdt_edi
         stages = re.findall(r"gradle\.phase operation=(\w+) stage=(\w+)", trace)
         if stages and stages[-1][1] != "finished":
             row["gradle_operation"], row["gradle_stage"] = stages[-1]
-    row.update(wall_ms=round(elapsed, 2), **memory.metrics(trace, backend=row.get("compile_backend")))
+    metrics = memory.metrics(trace, backend=row.get("compile_backend"))
+    if benchmark:
+        metrics = {"builds": metrics.get("builds", []), "environment": env_info}
+    row.update(wall_ms=round(elapsed, 2), **metrics)
     if row.get("builds") and not row.get("compile_backend"):
         row["compile_backend"] = "jdt"
-    row["passed"] = bool(result.get("passed") and result.get("passed_count")
-                         and not result.get("source_changes_pending") and not result.get("build_world_changes_pending"))
+    success = (result.get("ok") and result.get("status") in ("compiled", "up_to_date")
+               if operation == "compile" else result.get("passed") and result.get("passed_count"))
+    row["passed"] = bool(success and not result.get("source_changes_pending") and not result.get("build_world_changes_pending"))
     return row
 
 
@@ -334,11 +373,19 @@ async def run_lane(case, tree, home, env, directory, lane, options, rounds):
         await sequence(build, tree / case.root / case.module)
         return
 
-    cache = tree.parent / "cache"
+    async with mcp_session(case, tree, home, env, directory / "mcp.log", options) as (run, outputs):
+        async def test(label):
+            jdt_edit = label.startswith("edit-") and rounds["cold"].get("compile_backend") == "jdt"
+            return await run(jdt_edit=jdt_edit)
+        await sequence(test, outputs)
+
+
+@asynccontextmanager
+async def mcp_session(case, tree, home, env, log, options):
+    cache = tree.parent / ("cache-" + tree.name if getattr(options, "benchmark", False) else "cache")
     env = dict(env, XDG_CACHE_HOME=str(cache), JOLINK_LOG_LEVEL="INFO", PYTHONPATH=str(ROOT / "src"))
     if os.name == "nt":
         env["LOCALAPPDATA"] = str(cache)
-    log = directory / "mcp.log"
     params = StdioServerParameters(command=sys.executable, args=["-m", "jolink_runtime.transport.stdio"],
                                     env=env, cwd=ROOT)
     parent = psutil.Process()
@@ -356,7 +403,7 @@ async def run_lane(case, tree, home, env, directory, lane, options, rounds):
                     if config.isError:
                         raise ValueError(str(config.structuredContent))
 
-                async def test(label):
-                    jdt_edit = label.startswith("edit-") and rounds["cold"].get("compile_backend") == "jdt"
-                    return await fast_test(session, case, tree, home, process, log, options, jdt_edit=jdt_edit)
-                await sequence(test, cache / "jolink-runtime" / "fast-test")
+                async def test(operation="test", *, jdt_edit=False):
+                    return await fast_test(session, case, tree, home, process, log, options,
+                                           jdt_edit=jdt_edit, operation=operation)
+                yield test, cache / "jolink-runtime" / "fast-test"

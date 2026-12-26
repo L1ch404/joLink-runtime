@@ -117,12 +117,19 @@ def edit_site(case, tree):
     return path, lines, at
 
 
-def apply_edit(case, tree, round_no):
+def apply_edit(case, tree, round_no, *, tag="", vary_size=False):
     path, lines, at = edit_site(case, tree)
     # Rebuild from the preceding round, never accumulate new statements.
-    marker = f"jolink_{case.commit[:12]}_{round_no}"
+    prefix = f"jolink_{case.commit[:12]}_{tag}"
+
+    # Sub-second edits can look identical to old Gradle/JDK file snapshots.
+    # Keep fixed-width replacements in compatibility runs to exercise that case.
+    def token(n):
+        return prefix + ("x" * (n - 1) if vary_size else "") + str(n)
+
+    marker = token(round_no)
     if round_no > 1:
-        previous = f"jolink_{case.commit[:12]}_{round_no-1}".encode()
+        previous = token(round_no-1).encode()
         if lines[at].count(previous) != 1:
             raise ValueError("Build rewrote the previous edit")
         lines[at] = lines[at].replace(previous, marker.encode())
