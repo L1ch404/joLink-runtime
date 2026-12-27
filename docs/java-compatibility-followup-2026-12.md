@@ -1,8 +1,17 @@
 # joLink 兼容性跟进 · 2026 年 12 月
 
-更新：2026-12-26。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
+更新：2026-12-27。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
 
 长期处理方法与执行顺序见[Java 构建兼容性方案](java-build-compatibility-strategy.zh-CN.md)。本页保留具体项目、复现证据和未解决项。
+
+## 12 月 27 日：U31 · Gradle 热 Daemon（已调研，暂不接入）
+
+基线 `eeead06`，六个原生编译项目和一个 JDT + AOT 项目。编辑后选测中位数从 10.69 秒降至
+3.53 秒，但逐项目额外空闲 RSS 中位数为 739 MiB。仅保热时，Spring AI 的旧生成任务在
+`cancelled` 返回后仍能写出实验标记。维持现有 `--no-daemon` 行为，不作为本次发版功能。
+
+后续优先验证同一 MCP 内的定向取消、跨平台回收和多窗口内存成本。
+见[完整实验、适用范围及重新评估条件](gradle-daemon-evaluation.zh-CN.md)。
 
 ## 12 月 26 日：U30 · 共享 JDT 工作区并发启动重复编译、取消后仍发布（macOS 已修并验收）
 

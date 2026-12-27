@@ -11,10 +11,12 @@
 - [Fast Test](fast-test-v0.1.zh-CN.md)
 - [编译状态持久化](jdt-workspace-persistence.zh-CN.md)、[编译诊断日志](jdt-build-diagnostics.zh-CN.md)
 - [JDT / Worker JDK](jdt-346-upgrade.zh-CN.md)、[下载源](runtime-download-mirror.zh-CN.md)、[内存与 GC](jdt-worker-memory.zh-CN.md)
-- [尚未解决的兼容性问题](java-compatibility-followup-2026-09.md)
+- [兼容性跟进](java-compatibility-followup-2026-12.md) / [早期记录](java-compatibility-followup-2026-09.md)
 - [正式 Java 源码与构建](../java/README.md)
 
 ## 历史和设计背景
+
+- [Gradle 热 Daemon 性能、内存与取消实验（暂不接入）](gradle-daemon-evaluation.zh-CN.md)
 
 [研究记录归档](archive/README.md)保留早期 direct-javac、JDT POC、APT、
 Maven Probe 和 Gradle 分阶段实验。它们记录当时的结论，不是当前版本的安装、
