@@ -13,6 +13,7 @@ from jolink_runtime.server.tool_schema import get_mcp_tools
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = (ROOT / "INSTALL.md", ROOT / "INSTALL.zh-CN.md")
+USAGE = (ROOT / "docs/usage.md", ROOT / "docs/usage.zh-CN.md")
 CLIENT_DIR = ROOT / "docs/install"
 CLIENTS = sorted(CLIENT_DIR.glob("*.md"))
 HOOK = ROOT / "src/jolink_runtime/discovery_hook.py"
@@ -112,12 +113,23 @@ def test_native_registration_commands_include_environment_and_user_scope(path):
             assert args[-3] == "--"
 
 
-def test_translated_readme_examples_validate_against_current_mcp_schemas():
+@pytest.mark.parametrize("path", USAGE, ids=lambda p: p.name)
+def test_usage_examples_validate_against_current_mcp_schemas(path):
     schemas = {tool.name: tool.inputSchema for tool in get_mcp_tools()}
-    for value in blocks(ROOT / "README.zh-CN.md", "json"):
+    covered = set()
+    for value in blocks(path, "json"):
         arguments = json.loads(value)
-        tool = "java_run_tests" if "tests" in arguments else "java_start_app"
+        if "mcpServers" in arguments:  # Client configuration, not a tool call.
+            continue
+        if "action" in arguments:
+            tool = "java_debugger"
+        elif "tests" in arguments:
+            tool = "java_run_tests"
+        else:
+            tool = "java_start_app"
         Draft202012Validator(schemas[tool]).validate(arguments)
+        covered.add(tool)
+    assert {"java_run_tests", "java_start_app"} <= covered
 
 
 @pytest.mark.parametrize(
@@ -126,6 +138,7 @@ def test_translated_readme_examples_validate_against_current_mcp_schemas():
         ROOT / "README.md",
         ROOT / "README.zh-CN.md",
         *INSTALL,
+        *USAGE,
         *CLIENTS,
         ROOT / "THIRD_PARTY_NOTICES.md",
         ROOT / "licenses/README.md",
@@ -151,37 +164,32 @@ def test_language_entrypoints_link_to_matching_installation_guide():
         prompts = [block for block in blocks(path, "text") if url in block]
         assert len(prompts) == 1
         assert url in prompts[0].splitlines()
-        assert "MCP" in prompts[0] and "Skill" not in readme
+        assert "joLink MCP" in prompts[0] and "Skill" not in readme
         assert "Java" in prompts[0]
         assert "hook" in prompts[0].lower()
+        assert "java_status" not in prompts[0]
         assert not re.search(r"\]\(INSTALL(?:\.zh-CN)?\.md\)", readme)
 
 
 @pytest.mark.parametrize(
-    "suffix,stop,reload,no_reinstall",
+    "suffix,stop,reload,new_chat,guardrail",
     [
-        ("", "stop", "reload", "without reinstalling"),
-        (".zh-CN", "停止", "重新加载", "不要重新安装"),
+        ("", "stop", "reload", "new chat", "Don't reinstall or write scripts"),
+        (".zh-CN", "停止", "重新加载", "新建对话", "不要重新安装或另写脚本"),
     ],
 )
-def test_installation_handoff_is_part_of_the_copied_prompts(
-    suffix, stop, reload, no_reinstall
+def test_install_guide_hands_off_to_separate_verification_prompt(
+    suffix, stop, reload, new_chat, guardrail
 ):
     readme = ROOT / f"README{suffix}.md"
-    url = f"https://github.com/L1ch404/jolink-runtime/blob/main/INSTALL{suffix}.md"
     prompts = blocks(readme, "text")
-    install = next(prompt for prompt in prompts if url in prompt)
-    # The installer must see the handoff even when it receives only the copied prompt.
-    assert stop in install and reload in install
-    verification = [prompt for prompt in prompts if no_reinstall in prompt]
-    assert len(verification) == 1
-    assert stop in verification[0]
-    assert "joLink" in verification[0] and "MCP" in verification[0]
-    assert "hook" in verification[0].lower()
+    verification, = [prompt for prompt in prompts if "java_status({})" in prompt]
+    assert guardrail in verification and stop in verification
+    assert "joLink MCP" in verification and "hook" in verification.lower()
 
     guide = (ROOT / f"INSTALL{suffix}.md").read_text(encoding="utf-8")
     handoff, client_verification = guide.split("## 5.", 1)[1].split("## 6.", 1)
-    assert stop in handoff
+    assert all(instruction in handoff for instruction in (stop, reload, new_chat))
     # A status call is a client-loaded verification step, not an installer obligation.
     assert "java_status(" not in handoff
     assert "java_status(" in client_verification
