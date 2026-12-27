@@ -1,10 +1,10 @@
 # joLink Runtime MCP Contract v0.1
 
-Status: current stdio product interface, persistent JDT compilation and
-deterministic two-phase event waiting. Historical experiments are indexed
-separately in [the archive](archive/README.md).
+Status: historical four-tool interface through `0.1.0a14`. Starting with
+`0.1.0a15`, reconnect your MCP client and use the [V2 tools](../README.md#what-it-can-do).
+The old interface is not available as a compatibility mode.
 
-This is the client-facing MCP contract. The migrated implementation it wraps
+This was the client-facing MCP contract. The migrated implementation it wraps
 is frozen separately in
 [`runtime-lineage-contract-2.4.0.md`](runtime-lineage-contract-2.4.0.md).
 
