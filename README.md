@@ -120,8 +120,10 @@ Upgrading from the old four-tool API? Reconnect MCP to load the V2 tools. See th
 
 ## When to use it
 
+[See compatibility results for 133 open-source projects](docs/verified-compatibility.md). The 117 projects that passed the first selected test run span 13 Maven and 29 Gradle versions. Check the [per-project CSV](docs/benchmarks/java-133/compatibility.csv) for JDKs, modules, and test classes.
+
 - **Repeated edits benefit most.** For one quick test, a native command may be faster. Custom build steps, mixed languages, and annotation processors may require native compilation. All six comparable projects using joLink's native Gradle compiler backend were slower than direct Gradle after a one-file edit.
-- **Keep your project's JDK.** Tested configurations include Java 8, 11, 17, and 21. The JDT compiler process uses a separate Temurin 21 JRE by default.
+- **Keep your project's JDK.** Tested configurations include JDK 8, 11, 17, 21, and 25. The JDT compiler process uses a separate Temurin 21 JRE by default.
 - **Lombok and Jackson.** Projects using Lombok 1.18.16–1.18.38 may rely on automatic copying of field annotations such as `@JsonProperty` to generated getters or setters. joLink's JDT builds can behave differently. Verify JSON contracts with your native build and the application's `ObjectMapper`. [See an example](docs/benchmarks/java-133/README.md#lombok-and-jackson).
 - **HotSwap doesn't rerun initialization.** Method-body edits often work in place. Structural changes may require a restart. For changes to Spring beans, routing, or startup configuration, use `java_restart_app` and check the actual response.
 - **Use only in trusted local development environments.** Don't expose JDWP to the public internet or use it for production debugging. Selected tests only cover what ran. Keep the project's Maven or Gradle workflow for full CI, packaging, and releases.

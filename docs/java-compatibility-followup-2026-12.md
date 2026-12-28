@@ -1,8 +1,28 @@
 # joLink 兼容性跟进 · 2026 年 12 月
 
-更新：2026-12-27。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
+更新：2026-12-28。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
 
 长期处理方法与执行顺序见[Java 构建兼容性方案](java-build-compatibility-strategy.zh-CN.md)。本页保留具体项目、复现证据和未解决项。
+
+## 12 月 28 日：U32、U33 · 增量编译与调试进程复用（已复现，待定位）
+
+基线 `a124704`（0.1.0a15），macOS 15.7.7 ARM64。[兼容性专项检查](verified-compatibility.zh-CN.md)共 27 项，25 项通过。以下两项在首轮和单独复跑中均失败，**不计入 133 个开源项目的统计**。
+
+<a id="u32"></a>
+
+### U32 · Gradle 自定义 SourceSet 入口下单文件修改重编 5 个文件
+
+- **复现**：Gradle 8.14、JDK 17，运行 [test_gradle_source_sets.py](../tests/e2e/test_gradle_source_sets.py) 的 `test_source_set_graph_across_test_launch_and_reopen[custom-entry]`。应用入口是 `desktop`，测试任务是 `acceptance`。首次选测、无改动复跑和 HTTP 启动均通过。
+- **现象**：只把上游 `Wire.value()` 的返回值从 A 改为 B。下游测试按预期报 1 项失败，说明检测到了变更；异常是 `compiled=5` 而不是预期的 1。用例在此中断，未验证后面的更新、重启和重开复用。`output` 和 `fixtures` 对照通过。
+- **复查与验收**：对照启动前后的工程映射、工作区身份和 JDT 构建记录，区分实际重编与计数差异。要求改动后只编 1 个文件，且继续跑通测试恢复、运行中应用隔离、HotSwap、资源变更重启和重开复用。
+
+<a id="u33"></a>
+
+### U33 · JDK 8 项目启动后断点求值多出一个编译进程
+
+- **复现**：JDK 8、Maven 3.9.11，运行 [test_debugger_evaluate.py](../tests/e2e/test_debugger_evaluate.py) 的 `test_evaluate_live_frame_and_keep_debugging[8-project]`。通过项目路径启动，在断点命中时求值并恢复执行。
+- **现象**：求值、变量检查、线程恢复、两次 HTTP 响应及源码和 classpath 文件未变的断言均通过。最后检查同一 MCP 下的 JDT Worker PID 集合时，原进程仍在，另多出 1 个。检查发生在关闭 MCP **之前**，不能据此认定进程泄漏。JDK 8 直接 classpath 启动对照通过。
+- **复查与验收**：核对项目编译和表达式编译各自选用的 Worker 及创建时机。要求该用例求值前后编译进程集合不变，同时保持求值结果、恢复执行和文件隔离正确；另查关闭 MCP 后的进程回收。
 
 ## 12 月 27 日：U31 · Gradle 热 Daemon（已调研，暂不接入）
 

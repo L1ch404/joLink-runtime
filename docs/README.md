@@ -4,6 +4,7 @@
 
 - [英文安装说明](../INSTALL.md) / [中文安装说明](../INSTALL.zh-CN.md)
 - [英文使用指南](usage.md) / [中文使用指南](usage.zh-CN.md)
+- [133 个开源项目实测兼容范围：JDK、构建工具与多模块](verified-compatibility.zh-CN.md) / [English](verified-compatibility.md) · [逐项目清单](benchmarks/java-133/compatibility.csv)
 - [133 个开源 Java 项目的性能基准](benchmarks/java-133/README.zh-CN.md) / [English](benchmarks/java-133/README.md)
 - [发现 Hook](../src/jolink_runtime/discovery_hook.py)
 - [MCP V2 工具与调用语义](mcp-interaction-design-v2.zh-CN.md) / [旧版四工具协议](mcp-contract-v0.1.md)

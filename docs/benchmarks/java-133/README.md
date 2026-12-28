@@ -1,6 +1,6 @@
 # Java development benchmark: 133 open-source projects
 
-[简体中文](README.zh-CN.md) · [Project overview](../../../README.md) · [Per-project CSV](results.csv)
+[简体中文](README.zh-CN.md) · [Project overview](../../../README.md) · [Per-project CSV](results.csv) · [Compatibility matrix](../../verified-compatibility.md)
 
 December 27, 2026 · macOS 15.7.7 arm64 · joLink [eeead06](https://github.com/L1ch404/jolink-runtime/commit/eeead06a047fef3be9e260bc4743677d5498795b).
 We measured **elapsed time to a compile or selected test result**. This excludes model inference, full test suites, application startup, HotSwap, and first-time installation.

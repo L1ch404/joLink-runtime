@@ -118,8 +118,10 @@ joLink 从 Maven 或 Gradle 读取项目配置，让 Eclipse JDT 复用本地编
 
 ## 适用范围与限制
 
+[查看 133 个开源项目的实测兼容范围](docs/verified-compatibility.zh-CN.md)。首次选测通过的 117 个项目覆盖 13 个 Maven 版本和 29 个 Gradle 版本。可按 JDK、模块和测试类查阅[逐项目清单](docs/benchmarks/java-133/compatibility.csv)。
+
 - **反复验证更合适。** 如果只跑一次很快的测试，直接用项目命令可能更省时。自定义编译步骤、混合语言或注解处理器可能需要原生构建；本次走 Gradle 原生编译的 6 个可比项目都比直接运行 Gradle 慢。
-- **项目仍使用自己的 JDK。** 已实测 Java 8、11、17、21 等组合。JDT 编译进程默认使用独立的 Temurin 21 JRE。
+- **项目仍使用自己的 JDK。** 已实测 JDK 8、11、17、21、25 的特定组合。JDT 编译进程默认使用独立的 Temurin 21 JRE。
 - **Lombok 与 Jackson。** 如果项目使用 Lombok 1.18.16～1.18.38，并依赖它把字段上的 `@JsonProperty` 等注解自动复制到生成的 getter 或 setter，joLink 的 JDT 编译结果可能不同。涉及 JSON 接口时，请用项目原生构建和实际的 `ObjectMapper` 复核。[查看示例](docs/benchmarks/java-133/README.zh-CN.md#lombok-与-jackson)
 - **热替换不会重跑初始化。** 方法体修改通常可以直接生效；类结构变化可能需要重启。涉及 Spring Bean、路由或配置初始化时，使用 `java_restart_app`，再验证实际响应。
 - **只用于本机可信开发环境。** 不要将 JDWP 暴露到公网或用于生产调试。选测只验证实际运行的用例；完整 CI、打包和发布仍使用项目的 Maven 或 Gradle 流程。

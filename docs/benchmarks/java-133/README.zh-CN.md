@@ -1,6 +1,6 @@
 # Java 开发反馈基准 · 133 个开源项目
 
-[English](README.md) · [返回首页](../../../README.zh-CN.md) · [逐项目 CSV](results.csv)
+[English](README.md) · [返回首页](../../../README.zh-CN.md) · [逐项目 CSV](results.csv) · [实测兼容范围](../../verified-compatibility.zh-CN.md)
 
 2026-12-27，macOS 15.7.7 ARM64，joLink [eeead06](https://github.com/L1ch404/jolink-runtime/commit/eeead06a047fef3be9e260bc4743677d5498795b)。本次比较的是**实际等待一次编译或指定测试结果的时间**。不含模型思考、全仓测试、应用启动、HotSwap 或首次安装。
 
