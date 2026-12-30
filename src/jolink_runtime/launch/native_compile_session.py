@@ -13,6 +13,7 @@ from .contracts import BuildOperationSpec
 from .build_log import redacted_build_log_tail
 from .gradle_module_world import LANGUAGE_SUFFIXES
 from .source_selection import selected_files as _producer_files
+from .compile_tasks import source_filters, task_selects
 from .jdt_compile_session import JdtCompileError, JdtCompileResult
 from .process_supervisor import AttemptToken, ProcessSupervisor
 from .configuration_inputs import generated_java_roots, is_generated_java, preparation_stamps
@@ -34,6 +35,12 @@ class NativeCompileSession:
         self.directory = Path(target["native_compile"]["build_root"])
         self.tasks = tuple(dict.fromkeys(t for m in modules for t in m["native_compile"].get("tasks", ())))
         self.main_task = target["native_compile"].get("main_task")
+        self._source_filters = source_filters(modules)
+        tasks = [t for m in modules for t in m.get("compile_tasks", ())]
+        self._main_tasks = [t for t in tasks if t.get("scope") == "main"]
+        self._extra_test_inputs = {Path(p) for t in tasks if t.get("scope") == "test"
+                                   for p in (*t.get("extra_files", ()),
+                                             *(s["directory"] for s in t.get("extra_trees", ())))}
         self.source_roots = tuple(dict.fromkeys(Path(p) for m in modules for p in m["source_roots"]))
         self.test_source_roots = tuple(Path(p) for p in target["test_source_roots"])
         self.resources = tuple(dict.fromkeys(Path(p) for m in modules for p in m["native_compile"]["resource_inputs"]))
@@ -101,9 +108,14 @@ class NativeCompileSession:
     def _inputs(self):
         result = {}
         generated = set()
-        for roots, sources in ((self.workspace_source_roots(), True), (self.resources, False)):
+        for roots, sources in ((dict.fromkeys(self.workspace_source_roots()), True), (self.resources, False)):
             for root in roots:
+                filters = self._source_filters.get(root) if sources else None
                 for path in (root.rglob("*") if root.is_dir() else (root,)):
+                    if filters and path.suffix == ".java":
+                        rel = path.relative_to(root).as_posix()
+                        if not any(selector.accepts(rel) for selector in filters):
+                            continue
                     if (not sources or path.suffix in LANGUAGE_SUFFIXES) and path.is_file():
                         if sources and is_generated_java(path, self.generated_java_roots):
                             generated.add(str(path))
@@ -146,8 +158,13 @@ class NativeCompileSession:
         failed = self.failed_inputs if self.failed_inputs is not None else self.stamps
         changed = (Path(p) for p in self.stamps.keys() | now.keys() | failed.keys()
                    if self.stamps.get(p) != now.get(p) or failed.get(p) != now.get(p))
-        return tuple(p for p in changed if not self.main_only or not any(
-            p.is_relative_to(root) for root in self.test_source_roots))
+        return tuple(p for p in changed if not self.main_only or not self._test_only(p))
+
+    def _test_only(self, path):
+        if not any(path.is_relative_to(r) for r in (*self.test_source_roots, *self._extra_test_inputs)):
+            return False
+        # A shared directory can have different main and test selectors.
+        return not any(task_selects(task, (path,)) for task in self._main_tasks)
 
     def _refresh_intermediates(self, result):
         # A task output can also be an input to a later task (e.g. a

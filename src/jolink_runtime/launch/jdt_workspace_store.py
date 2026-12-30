@@ -301,6 +301,7 @@ class JdtWorkspaceStore:
         module_root: Path,
         identity: dict[str, Any],
         existing_only: bool = False,
+        main_only: bool = False,
     ) -> JdtWorkspaceLease | None:
         root = self.workspace_root(project_root, module_root)
         state_file = root / "state.json"
@@ -312,6 +313,12 @@ class JdtWorkspaceStore:
         )
         exact = available and state.get("identity_fingerprint") == identity_fingerprint
         refresh_tests = available and not exact and same_main(state.get("identity") or {}, identity)
+        if main_only and refresh_tests:
+            # A launch without a test model isn't a request to remove test
+            # projects. Keep them dormant until the real test identity arrives.
+            identity = state["identity"]
+            identity_fingerprint = state["identity_fingerprint"]
+            exact, refresh_tests = True, False
         reusable = exact or refresh_tests
         if existing_only and not reusable:
             return None  # A consumer must not reset another workflow's workspace.

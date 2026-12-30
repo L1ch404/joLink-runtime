@@ -1,20 +1,37 @@
 # joLink 兼容性跟进 · 2026 年 12 月
 
-更新：2026-12-28。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
+更新：2026-12-30。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
 
 长期处理方法与执行顺序见[Java 构建兼容性方案](java-build-compatibility-strategy.zh-CN.md)。本页保留具体项目、复现证据和未解决项。
 
-## 12 月 28 日：U32、U33 · 增量编译与调试进程复用（已复现，待定位）
+<a id="u34"></a>
+
+## 12 月 30 日：U34 · Maven 多次编译的附加源码根漏检（macOS 已修并复验）
+
+在 [Native Seed 实验](jdt-native-seed-poc.zh-CN.md)中发现，**不需要 Seed 即可复现**。基线 `a8257e1`，jsoup `d90d57521d931db7bf7ee464a4c0a1a9293db088` 原 POM，Maven 3.9.11、JDK 17。
+
+1. 在隔离副本用真实 stdio MCP 执行 `java_compile(scope="main")`，确认后端为 `maven_native`。保留原生私有输出中 `META-INF/versions/11/org/jsoup/helper/RequestAuthHandler.class` 的哈希。
+2. 仅把 `src/main/java11/org/jsoup/helper/RequestAuthHandler.java` 方法体中的异常消息前缀改成唯一标记。同一会话再编译，返回成功、`compiled=0`，私有 class 摘要仍为 `3b3ea5d9…`，没有新标记。同源码独立 Maven clean compile 产生 `60d27426…`，有新标记。
+3. `compile-java11-overlay` 的 Maven 输入清单含 3 个文件，均不在该次原生会话追踪的源码根及输入索引中。分别修改这三个文件，现有变化扫描均返回 0。这里只证实了编译产物过时，未据此推断已加载类或 HTTP 行为。
+
+**修复**：沿 Maven 的有效执行计划导出每次编译的源码根、选择规则、平台、处理器和输出层，区分项目注册目录与某次编译的私有目录。Gradle 保留 JavaCompile 的附加文件树、嵌套筛选和任务配置。两者在启动和测试的模型中使用同一种任务记录，共享扫描逻辑。相同目录只扫描一次，各任务选择结果取并集；只在模型重建时导出，不为日常编辑重跑 Probe。
+
+**复验**：原 jsoup 改动后的私有 class 摘要与干净 Maven 一致（`60d27426…`），另测新增 Java 11 类及内部类、修改、删除、复跑。独立 [Maven / Gradle MCP 用例](../tests/e2e/test_compile_task_inputs.py)覆盖空目录新增、重开、测试独立作用域、HTTP 更新及同名版本层删除。未接入 Native Seed，原生任务仍由原构建工具执行。
+
+**多次 execution 的配置隔离**：主、测试分别按有效 execution 生成任务，未声明的 release、preview、模块参数和处理器不能从同级第一轮补齐。两组复现工程中，首轮 release 8 或 preview 17，第二轮仅 source/target 11；重开后第二轮 release 仍为空，且只保留自己的模块参数。jsoup 的 `org.jsoup` 模块描述和模块路径仅属于 Java 11 覆盖层。见[顺序与缺省值测试](../tests/unit/test_maven_compile_scope.py)和上述 MCP 用例。
+
+## 12 月 28 日：U32、U33 · 增量编译与调试进程复用（U32 已修，U33 待定位）
 
 基线 `a124704`（0.1.0a15），macOS 15.7.7 ARM64。[兼容性专项检查](verified-compatibility.zh-CN.md)共 27 项，25 项通过。以下两项在首轮和单独复跑中均失败，**不计入 133 个开源项目的统计**。
 
 <a id="u32"></a>
 
-### U32 · Gradle 自定义 SourceSet 入口下单文件修改重编 5 个文件
+### U32 · Gradle 自定义 SourceSet 入口下单文件修改重编 5 个文件（macOS 已修）
 
 - **复现**：Gradle 8.14、JDK 17，运行 [test_gradle_source_sets.py](../tests/e2e/test_gradle_source_sets.py) 的 `test_source_set_graph_across_test_launch_and_reopen[custom-entry]`。应用入口是 `desktop`，测试任务是 `acceptance`。首次选测、无改动复跑和 HTTP 启动均通过。
 - **现象**：只把上游 `Wire.value()` 的返回值从 A 改为 B。下游测试按预期报 1 项失败，说明检测到了变更；异常是 `compiled=5` 而不是预期的 1。用例在此中断，未验证后面的更新、重启和重开复用。`output` 和 `fixtures` 对照通过。
 - **复查与验收**：对照启动前后的工程映射、工作区身份和 JDT 构建记录，区分实际重编与计数差异。要求改动后只编 1 个文件，且继续跑通测试恢复、运行中应用隔离、HotSwap、资源变更重启和重开复用。
+- **12 月 30 日**：在 Gradle 8.4 / JDK 17 复现。选测以 main 为主，desktop 为附加工程；启动以 desktop 为主。两张图轮换占用同一工作区时触发 FULL。现在按实际主 SourceSet 区分，自定义启动入口使用独立启动工作区。原用例选测编 1 个文件并出现预期断言失败；后续 HotSwap、资源重启、重开均通过。两个不同工作区各自增量，不将其计作共享一次编译。此轮未用原始 8.14 复测。
 
 <a id="u33"></a>
 

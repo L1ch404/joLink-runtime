@@ -62,11 +62,19 @@ def shared_configuration(plan):
     modules = options.get("modules", {})
     if not modules or any(m.get("maven_post") for m in plan.modules):
         return None
+    # A custom Gradle entry can be the primary project at launch but an
+    # auxiliary project in the test graph. Its output must not take over the
+    # workspace slot where Fast Test expects the module's main SourceSet.
+    for module in plan.modules:
+        if Path(module["module_root"]) == plan.module_root and not module.get("source_set"):
+            if any(t.get("source_set", "main") != "main" and t["scope"] == "main"
+                   for t in module.get("compile_tasks", ())):
+                return None
     if len(modules) > 1:
         projects = [dict(m, name=name) for name, m in modules.items()]
         if len(main_projects(projects, module_name(plan.module_root))) != len(modules):
             return None
-    return dict(config, options=dict(options, split_tests=True))
+    return dict(config, options=dict(options, split_tests=True), main_only=True)
 
 
 def matches_main(saved, launch, plan):

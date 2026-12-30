@@ -17,6 +17,7 @@ from .jdt_compile_session import JdtCompileError
 from .lombok_capabilities import native_lombok_reason
 from .compiler_backend import fallback_reason, remember_backend
 from .jdt_modules import compilation_modules
+from .compile_tasks import task_selects
 
 
 def _deletion_refresh(modules, previous, current, config_roots=()):
@@ -24,13 +25,18 @@ def _deletion_refresh(modules, previous, current, config_roots=()):
     scopes = {}
     processor_outputs = set()
     for m in modules:
+        def processor_paths(scope, compiler):
+            return set(compiler.get("processor_entries", ())).union(
+                path for t in m.get("compile_tasks", ()) if t["scope"] == scope
+                for path in t.get("processor_entries", ()))
+
         output = m["output_directory"]
-        processors = set(m.get("processor_entries", ()))
+        processors = processor_paths("main", m)
         processor_outputs.update(processors)
         resources = [r["directory"] for r in m.get("preparation_resource_sets", ())]
         scopes[output] = ([*m["source_roots"], *resources], set(m["classpath"]) | processors)
         if "test_compiler" in m:
-            processors = set(m["test_compiler"].get("processor_entries", ()))
+            processors = processor_paths("test", m["test_compiler"])
             processor_outputs.update(processors)
             scopes[m["test_output_directory"]] = (m["test_source_roots"],
                 {output, *m["classpath"], *m["test_classpath"], *m["test_compiler"].get("classpath", ()), *processors})
@@ -215,16 +221,15 @@ class MavenNativeSession(NativeCompileSession):
         self.test_source_roots = tuple(dict.fromkeys(Path(p) for m in modules for p in m["test_source_roots"]))
         self.modules, self.target = modules, target_module
         self.options = next(m["native_compile"]["maven"] for m in modules if Path(m["module_root"]) == target_module)
-        self._lombok_config_roots = {
-            Path(r) for m in modules for roots, compiler in (("source_roots", m), ("test_source_roots", m.get("test_compiler", {})))
-            if compiler.get("lombok_entries") for r in m[roots]}
+        lombok_tasks = [(m, task) for m in modules for task in m.get("compile_tasks", ())
+                        if task.get("lombok_entries")]
+        self._lombok_config_roots = {Path(r) for _, task in lombok_tasks for r in task["source_roots"]}
         self._lombok_roots = {
-            Path(r) for m in modules for roots, compiler in (("source_roots", m), ("test_source_roots", m.get("test_compiler", {})))
-            if compiler.get("lombok_entries") for r in m[roots]
+            Path(r) for m, task in lombok_tasks for r in task["source_roots"]
             if any(Path(p).is_relative_to(r) for p in m.get("prepared_source_files", {}))}
         self._lombok_plain_config_roots = {
-            Path(r) for m in modules for roots, compiler in (("source_roots", m), ("test_source_roots", m.get("test_compiler", {})))
-            if native_lombok_reason(compiler.get("lombok_entries", ())) for r in m[roots]}
+            Path(r) for _, task in lombok_tasks if native_lombok_reason(task["lombok_entries"])
+            for r in task["source_roots"]}
         self._config_roots_changed = set()
         self.configuration_inputs = set()
         self.aliases = {}
@@ -323,11 +328,18 @@ class MavenNativeSession(NativeCompileSession):
             for goal, output in (("compile", m["output_directory"]), ("testCompile", m["test_output_directory"])):
                 if output in refresh:
                     owner, has_sources = refresh[output]
-                    ET.SubElement(module, "refresh", goal=goal, removed=str(owner).lower(), sources=str(has_sources).lower())
+                    change = ET.SubElement(module, "refresh", goal=goal, removed=str(owner).lower(), sources=str(has_sources).lower())
+                    scope = "main" if goal == "compile" else "test"
+                    tasks = [t for t in m.get("compile_tasks", ()) if t["scope"] == scope]
+                    if owner and len(tasks) > 1:
+                        removed = [Path(p) for p in self.stamps.keys() - inputs.keys() if p.endswith(".java")]
+                        for task in tasks:
+                            if task_selects(task, removed):
+                                ET.SubElement(change, "owner", id=task["id"])
             for key, tag in (("source_roots","main"), ("test_source_roots","test"), ("post_test_executions","post")):
                 if self.main_only and tag != "main":
                     continue
-                for value in m.get(key, ()):
+                for value in m.get("registered_" + key, m.get(key, ())):
                     view = self._source_view(value, m.get("prepared_source_files", {})) if tag != "post" else None
                     item = ET.SubElement(module, tag)
                     if view is not None:

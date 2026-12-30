@@ -1,8 +1,8 @@
 {
   "class_major": 52,
-  "probe_version": "0.1.0-modules39",
+  "probe_version": "0.1.0-modules40",
   "schema": "jolink.gradle-build-world-probe.product-lock.v1",
-  "sha256": "70683dfb631f1540c13e5886ada246798ffde6c9d36ae173d9dd1d08e68fa810",
+  "sha256": "2bd8050ca628896bfe6d89c3137d7e9b9c50c026241c6ac3a58dcd1b80e75b4a",
   "supported_gradle_versions": [
     "4.10.2",
     "5.2.1",

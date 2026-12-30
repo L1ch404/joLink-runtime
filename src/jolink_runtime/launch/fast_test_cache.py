@@ -36,7 +36,7 @@ def _log_cache_miss(build_system: str, reason: str, detail=None) -> None:
 
 
 def _schema(build_system):
-    return "jolink.fast-test-world.v50" if build_system == "maven" else "jolink.fast-test-world.v43"
+    return "jolink.fast-test-world.v52" if build_system == "maven" else "jolink.fast-test-world.v44"
 
 
 def _paths(values) -> tuple[Path, ...]:

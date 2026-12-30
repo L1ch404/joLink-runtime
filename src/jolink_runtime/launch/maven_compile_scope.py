@@ -53,8 +53,10 @@ def compiler_scope(
     return result
 
 
-def probe_compiler_scope(project, snapshot, *, test=False):
-    scoped = compiler_scope(project, test=test, configuration=snapshot["testCompilerConfiguration" if test else "compilerConfiguration"])
+def probe_compiler_scope(project, snapshot, *, test=False, configuration=None):
+    if configuration is None:
+        configuration = snapshot["testCompilerConfiguration" if test else "compilerConfiguration"]
+    scoped = compiler_scope(project, test=test, configuration=configuration)
     # Without an explicit encoding Maven uses its JVM's platform charset,
     # which need not match the MCP process, particularly on Windows.
     if snapshot.get("defaultSourceEncoding"):

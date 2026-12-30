@@ -15,6 +15,48 @@ from jolink_runtime.launch.maven_compile_scope import (
 )
 
 
+@pytest.mark.parametrize("test", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_compile_tasks_never_take_defaults_from_a_sibling(tmp_path, test, reverse):
+    from jolink_runtime.launch.maven_module_world import _compiler_tasks
+
+    # Deliberately different from both executions: the module summary isn't
+    # a compiler invocation and must not be used to fill in missing fields.
+    settings = dict(declared_release=8, enable_preview=True, processor_entries=["wrong.jar"],
+                    processor_names=["wrong.Processor"], lombok_entries=["wrong.jar"],
+                    add_exports=["stale"], patch_module="stale", module_path=["old"])
+    module = dict(settings, module_root=str(tmp_path), source_roots=[], test_source_roots=[],
+                  test_compiler=settings)
+    jdk = SimpleNamespace(home=tmp_path, compiler_major_version=17)
+    common = dict(generated=None, jdkSource="build_jdk", executable=None, output=str(tmp_path/"out"),
+                  roots=[str(tmp_path/"src")])
+    flags = dict(common, id="flags", source="17", target="17", release="17",
+                 processing={"explicitProcessorNames": ["example.Gen"]},
+                 configuration="""<configuration><enablePreview>true</enablePreview><compilerArgs>
+<arg>--add-exports=x/a=ALL-UNNAMED</arg><arg>--add-reads=x=y</arg><arg>--add-modules=x</arg>
+<arg>--patch-module=x=patch</arg><arg>--module-path=lib</arg></compilerArgs></configuration>""")
+    plain = dict(common, id="plain", source="11", target="11", release="", configuration="<configuration/>")
+    passes = [plain, flags] if reverse else [flags, plain]
+    prefix = "testCompiler" if test else "compiler"
+    snapshot = {prefix+"Passes": passes, "defaultSourceEncoding": "UTF-8"}
+    _compiler_tasks(module, snapshot, ET.fromstring("<project/>"), jdk, set())
+    tasks = {task["id"]: task for task in module["compile_tasks"]}
+    assert list(tasks) == [p["id"] for p in passes]
+    rich, simple = tasks["flags"], tasks["plain"]
+    assert rich["declared_release"] == 17 and rich["enable_preview"]
+    assert rich["processor_names"] == ["example.Gen"]
+    assert rich["add_modules"] == ["x"] and rich["add_reads"] == ["x=y"]
+    assert rich["add_exports"] == ["x/a=ALL-UNNAMED"]
+    assert rich["patch_module"] == "x" and rich["patch_paths"] == [str(tmp_path/"patch")]
+    assert rich["module_path"] == [str(tmp_path/"lib")]
+    assert simple["declared_release"] is None and not simple["enable_preview"]
+    assert simple["source_level"] == simple["target_level"] == 11
+    assert simple["patch_module"] is None
+    for field in ("module_path", "patch_paths", "add_exports", "add_reads", "add_modules",
+                  "lombok_entries", "processor_entries", "processor_names"):
+        assert simple[field] == []
+
+
 @pytest.mark.parametrize(("source", "target", "native"), [(6, 6, True), (7, 8, True), (8, 8, False)])
 def test_maven_levels_are_not_replaced_to_fit_ecj(source, target, native):
     project = ET.fromstring(f"<project><properties><maven.compiler.source>1.{source}</maven.compiler.source>"

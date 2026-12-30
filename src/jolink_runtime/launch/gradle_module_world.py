@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .compiler_profile import classify_compiler_arguments
 from .compiler_backend import fallback_reason
+from .compile_tasks import compiler_task
 from .gradle_backend import source_sets
 from .jdt_compile_session import JdtCompileError, SUPPORTED_JAVA_LEVELS, resolve_compile_platform, select_target_system_home
 from .module_configuration import module_configuration, unrepresented_patches
@@ -39,6 +40,12 @@ def _source_patterns(source_set, task):
     return {**({"includes": groups[0]} if groups else {}),
             **({"also_includes": groups[1]} if len(groups) == 2 else {}),
             **({"excludes": excludes} if excludes else {})}
+
+
+def _other_sources(source, task):
+    """Trees added to JavaCompile directly, including currently empty trees."""
+    roots = set(source["javaSourceDirectories"])
+    return [tree for tree in task.get("taskSourceTrees", ()) if tree["directory"] not in roots]
 
 
 def mixed_sources_present(candidates):
@@ -130,6 +137,10 @@ def _native_reason(model, scopes, candidates):
             # declared Java roots if changes will also refresh preparation.
             if _prepared_sources(source, task) is None:
                 return "UNMAPPED_SOURCE_PRODUCER"
+        elif not stage and (_other_sources(source, task) or task.get("taskSourceFiles")):
+            # A task can attach a file tree with its own include/exclude rules.
+            # Do not treat it as an unfiltered SourceSet directory.
+            return "ADDITIONAL_COMPILER_SOURCES"
         if task.get("fileBackedCompilerArguments") or task.get("compilerArgumentProvidersUnmodeled"):
             return "DYNAMIC_COMPILER_INPUT"
         profile = classify_compiler_arguments(task["compilerArgsPrivate"])
@@ -169,9 +180,22 @@ def _compiler_levels(task) -> tuple[int, int, int | None]:
     return source, target, None
 
 
-def _compiler_settings(task: dict, *, native=False, resources=(), upstream=None) -> dict:
+def _processor_paths(task, profile, upstream):
     from .gradle_runtime_build_world import _processor_facts
 
+    processors, lombok = [], []
+    for path in task["annotationProcessorPath"] if "-proc:none" not in task["compilerArgsPrivate"] else []:
+        if upstream:
+            path = upstream.get(path, path)
+        _, is_lombok = _processor_facts(Path(path))
+        if is_lombok:
+            lombok.append(path)
+        if not is_lombok or profile.processor_names:
+            processors.append(path)
+    return processors, lombok
+
+
+def _compiler_settings(task: dict, *, native=False, resources=(), upstream=None) -> dict:
     args = task["compilerArgsPrivate"]
     source_level, target_level, release_level = _compiler_levels(task)
     compiler_home = Path(task["compilerJavaHome"])
@@ -194,15 +218,7 @@ def _compiler_settings(task: dict, *, native=False, resources=(), upstream=None)
             "GRADLE_COMPILE_CONFIGURATION_UNMODELED",
             "Gradle compiler arguments cannot be mapped to JDT.",
         )
-    processors, lombok = [], []
-    for path in task["annotationProcessorPath"] if "-proc:none" not in args else []:
-        if upstream:
-            path = upstream.get(path, path)
-        _, is_lombok = _processor_facts(Path(path))
-        if is_lombok:
-            lombok.append(path)
-        if not is_lombok or profile.processor_names:
-            processors.append(path)
+    processors, lombok = _processor_paths(task, profile, upstream)
     outputs = task.get("processorTemporaryOutputs", {})
     target_home, effective_release = resolve_compile_platform(
         compiler_home,
@@ -232,6 +248,42 @@ def _compiler_settings(task: dict, *, native=False, resources=(), upstream=None)
         "processor_cache_files": {key: outputs[value] for key, value in profile.processor_options.items()
                                   if value in outputs},
     }
+
+
+def _compiler_tasks(item, module, native, classpath):
+    tasks = []
+    for name, source, task in source_sets(item):
+        test = task is item.get("compileTestJava")
+        settings = module["test_compiler"] if test else module
+        if task is not item.get("compileJava") and not test:
+            if not native:  # each auxiliary JDT SourceSet gets its own module
+                continue
+            settings = _compiler_settings(task, native=True)
+            settings["classpath"] = classpath(task["classpath"])
+        profile = classify_compiler_arguments(task["compilerArgsPrivate"])
+        entry = compiler_task(task.get("taskPath", name), "test" if test else "main",
+                              source["javaSourceDirectories"], _source_patterns(source, task),
+                              task["destinationDirectory"], settings,
+                              arguments_id=task.get("compilerArgsIdentity"), profile=profile)
+        entry["source_set"] = name
+        if native:
+            # These paths may be produced by Gradle itself. Keep the ordered
+            # loading path, without trying to open not-yet-built artifacts.
+            entry.update(processor_entries=task.get("annotationProcessorPath", []),
+                         processor_names=list(profile.processor_names),
+                         processing_disabled="-proc:none" in task["compilerArgsPrivate"],
+                         generated_source_directory=task.get("generatedSourceOutputDirectory"),
+                         custom_actions=bool(task.get("customCompileActions")),
+                         dynamic_arguments=bool(task.get("fileBackedCompilerArguments") or
+                                                task.get("compilerArgumentProvidersUnmodeled")))
+            if settings is not module and not test:
+                entry["classpath"] = settings["classpath"]
+            if trees := _other_sources(source, task):
+                entry["extra_trees"] = trees
+            if files := task.get("taskSourceFiles"):
+                entry["extra_files"] = files
+        tasks.append(entry)
+    return tasks
 
 
 def _projects(modules, native):
@@ -410,6 +462,7 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
                 ],
             }
             modules[-1]["test_compiler"]["module_path"] = classpath(modules[-1]["test_compiler"]["module_path"])
+        modules[-1]["compile_tasks"] = _compiler_tasks(item, modules[-1], native, classpath)
         if not native:
             # JDT reads Gradle's prepared resources directly, so watch those outputs too.
             resource_inputs = [p for s in (main, item.get("test", {})) for p in s.get("resourcePreparationInputs", ())
@@ -471,6 +524,11 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
             # Native compilation also owns these producers. Watch the original
             # inputs, never invalidate the build with its own generated files.
             plan = modules[-1]["native_compile"]
+            for task in modules[-1]["compile_tasks"]:
+                if task.get("extra_trees"):
+                    plan["extraInputTrees"] = _trees([*plan.get("extraInputTrees", ()), *task["extra_trees"]])
+                if task.get("extra_files"):
+                    plan["extraInputFiles"] = sorted(set(plan.get("extraInputFiles", ())) | set(task["extra_files"]))
             if stages:
                 plan["extraGeneratedPaths"] = sorted({*plan.get("extraGeneratedPaths", ()), *map(str, owned)})
                 plan["extraInputTrees"] = _trees([*plan.get("extraInputTrees", ()),

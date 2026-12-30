@@ -19,6 +19,7 @@
 
 ## 历史和设计背景
 
+- [Native Seed：在 Maven / Gradle 原生产物上接管 Java 增量编译（设计草案与验证计划）](jdt-native-seed-poc.zh-CN.md)
 - [Gradle 热 Daemon 性能、内存与取消实验（暂不接入）](gradle-daemon-evaluation.zh-CN.md)
 
 [研究记录归档](archive/README.md)保留早期 direct-javac、JDT POC、APT、

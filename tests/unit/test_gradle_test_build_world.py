@@ -291,7 +291,11 @@ def test_gradle_compile_action_uses_only_selected_scopes_and_preserves_inputs(tm
     from jolink_runtime.launch.gradle_module_world import module_world
 
     project, model = _model(tmp_path)
-    model[action].update(customCompileActions=True, extraInputFiles=[str(project / "mode")])
+    processor = str(project / "build/processor.jar")
+    model[action].update(customCompileActions=True, extraInputFiles=[str(project / "mode")],
+                         compilerArgsIdentity="argument-fingerprint",
+                         compilerArgsPrivate=["-Aprivate=never-cache-this", "-Xplugin:Custom"],
+                         annotationProcessorPath=[processor], release=11)
     model["main"]["runtimeClasspath"] = model["compileJava"]["classpath"]
     module = {"projectDirectory": str(project)}
     scopes = [("main", "compileJava", ":classes")]
@@ -306,6 +310,12 @@ def test_gradle_compile_action_uses_only_selected_scopes_and_preserves_inputs(tm
     if native:
         assert target["native_compile"]["extraInputFiles"] == [str(project / "mode")]
         assert target["native_compile"]["tasks"] == [t for _, _, t in scopes]
+        task, = [t for t in target["compile_tasks"] if t["custom_actions"]]
+        assert task["scope"] == ("test" if action == "compileTestJava" else "main")
+        assert task["processor_entries"] == [processor]
+        assert task["compiler_plugins"] and task["processor_option_names"] == ["private"]
+        assert task["arguments_id"] == "argument-fingerprint" and task["declared_release"] == 11
+        assert "never-cache-this" not in repr(target)
 
 
 @pytest.mark.parametrize("scope", ["runtime", "test"])

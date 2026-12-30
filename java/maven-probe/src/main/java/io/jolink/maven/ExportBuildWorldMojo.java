@@ -51,7 +51,7 @@ import org.codehaus.plexus.util.xml.Xpp3Dom;
 )
 public final class ExportBuildWorldMojo extends AbstractMojo {
     private static final String SCHEMA = "jolink.maven-build-world-probe.v2";
-    private static final String PROBE_VERSION = "0.1.0-fasttest107";
+    private static final String PROBE_VERSION = "0.1.0-fasttest109";
     private static final String IMPLEMENTATION_ID_RESOURCE =
         "/META-INF/jolink/probe-implementation-id.txt";
     private static final String PROCESSOR_SERVICE =
@@ -278,6 +278,8 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
             ? null : canonical(compilerExecutions.test.generatedSourceDirectory), true);
         stringList(out, "compilerExecutionIds", compilerExecutions.main.ids, true);
         stringList(out, "testCompilerExecutionIds", compilerExecutions.test.ids, true);
+        compilerPasses(out, "compilerPasses", compilerExecutions.main, classpath, processors);
+        compilerPasses(out, "testCompilerPasses", compilerExecutions.test, testClasspath, testProcessors);
         // The representative configuration alone can miss a policy on a later equivalent execution.
         stringList(out, "compilerWarningPolicies", new ArrayList<>(compilerExecutions.main.warningPolicies), true);
         stringList(out, "testCompilerWarningPolicies", new ArrayList<>(compilerExecutions.test.warningPolicies), true);
@@ -747,11 +749,57 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
         return result;
     }
 
+    private void compilerPasses(StringBuilder out, String key, CompilerExecutions.Scope scope,
+            List<String> classpath, ProcessorFacts shared) throws MojoExecutionException {
+        out.append(",\"").append(key).append("\":[");
+        for (CompilerExecutions.Pass pass : scope.passes) {
+            if (pass != scope.passes.get(0)) out.append(',');
+            out.append('{');
+            field(out, "id", pass.id, false);
+            stringList(out, "roots", pass.roots, true);
+            field(out, "output", pass.output, true);
+            field(out, "generated", pass.generated == null ? null : canonical(pass.generated), true);
+            field(out, "source", pass.source, true);
+            field(out, "target", pass.target, true);
+            field(out, "release", pass.release, true);
+            field(out, "executable", pass.executable, true);
+            field(out, "jdkSource", pass.jdkSource, true);
+            if (scope.passes.size() > 1) {
+                field(out, "configuration", pass.configuration.toString(), true);
+                // The primary pass was resolved already by ModuleConfiguration.append.
+                if (pass != scope.passes.get(0) && (!scope.ambiguous || scope.nativeSourcePasses())) {
+                    try {
+                        ModuleConfiguration.appendPass(out, session, project, buildPluginManager,
+                                compilerExecutions, scope, pass, classpath);
+                    } catch (Exception ex) {
+                        throw new MojoExecutionException("Cannot resolve module configuration for " + pass.id, ex);
+                    }
+                }
+                // Equivalent executions already share the scope's processor discovery.
+                ProcessorFacts facts = scope.nativeSourcePasses()
+                        ? processorFacts(classpath, pass.configuration, false, false) : shared;
+                out.append(",\"processing\":{");
+                field(out, "processingMode", facts.processingMode, false);
+                field(out, "discoveryMode", facts.discoveryMode, true);
+                stringList(out, "processorPath", facts.processorPath, true);
+                stringList(out, "explicitProcessorNames", facts.explicitProcessorNames, true);
+                stringList(out, "options", facts.options, true);
+                out.append('}');
+            }
+            out.append('}');
+        }
+        out.append(']');
+    }
+
     private ProcessorFacts processorFacts(List<String> classpath, String goal)
         throws MojoExecutionException {
         CompilerExecutions.Scope selected = "compile".equals(goal)
             ? compilerExecutions.main : compilerExecutions.test;
-        Xpp3Dom configuration = selected.configuration;
+        return processorFacts(classpath, selected.configuration, selected.ambiguous, selected.ids.isEmpty());
+    }
+
+    private ProcessorFacts processorFacts(List<String> classpath, Xpp3Dom configuration,
+            boolean ambiguous, boolean inactive) throws MojoExecutionException {
         String proc = childValue(configuration, "proc");
         List<String> arguments = compilerArguments(configuration);
         for (String argument : arguments)
@@ -814,7 +862,7 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
                 unmodeledCompilerArgCount
             );
         }
-        if (selected.ambiguous) {
+        if (ambiguous) {
             // One JDT scope cannot silently stand in for differing active
             // compiler runs. Equivalent repetitions need no special treatment.
             return new ProcessorFacts(processingMode, "EXECUTION_CONFIG_UNRESOLVED", false,
@@ -822,7 +870,7 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
                 explicitNames, explicitPathCount, true, legacyOptionCount > 0,
                 legacyOptionCount, false, 0, false, 0);
         }
-        if (selected.ids.isEmpty() || "none".equalsIgnoreCase(proc)) {
+        if (inactive || "none".equalsIgnoreCase(proc)) {
             return new ProcessorFacts(
                 "NONE",
                 "DISABLED",

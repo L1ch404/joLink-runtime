@@ -185,10 +185,36 @@ final class DeclaredOutputs {
         void tree(File dir, PatternSet patterns) {
             Map<String, Object> input = new LinkedHashMap<>();
             input.put("directory", canonical(dir));
-            input.put("includes", new LinkedHashSet<>(patterns.getIncludes()));
-            input.put("excludes", new LinkedHashSet<>(patterns.getExcludes()));
-            if (!patterns.isCaseSensitive()) input.put("caseSensitive", false);
+            Map<String, Object> part = input;
+            for (PatternSet filter = patterns; filter != null; filter = intersection(filter)) {
+                if (filter != patterns) {
+                    Map<String, Object> nested = new LinkedHashMap<>();
+                    part.put("intersection", nested);
+                    part = nested;
+                }
+                part.put("includes", new LinkedHashSet<>(filter.getIncludes()));
+                part.put("excludes", new LinkedHashSet<>(filter.getExcludes()));
+                if (!filter.isCaseSensitive()) part.put("caseSensitive", false);
+            }
             trees.add(input);
+        }
+
+        // SourceTask layers a second PatternSet over the original fileTree.
+        // Older Gradle has a private nested class instead of a public getter.
+        private static PatternSet intersection(PatternSet patterns) {
+            Class<?> type = patterns.getClass();
+            if (!type.getSimpleName().equals("IntersectionPatternSet")) return null;
+            try {
+                try {
+                    return (PatternSet) type.getMethod("getOther").invoke(patterns);
+                } catch (NoSuchMethodException oldGradle) {
+                    java.lang.reflect.Field field = type.getDeclaredField("other");
+                    field.setAccessible(true);
+                    return (PatternSet) field.get(patterns);
+                }
+            } catch (ReflectiveOperationException unavailable) {
+                return null; // watch the wider tree if the inner pattern isn't exposed
+            }
         }
         void backingFile(File f) {
             files.add(canonical(f));

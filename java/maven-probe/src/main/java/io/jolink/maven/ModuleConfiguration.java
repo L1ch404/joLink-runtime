@@ -12,20 +12,39 @@ import org.codehaus.plexus.util.xml.Xpp3Dom;
 final class ModuleConfiguration {
     static void append(StringBuilder out, MavenSession session, MavenProject project,
             CompilerExecutions executions, BuildPluginManager plugins) throws Exception {
-        File main = selectedDescriptor(project.getCompileSourceRoots(), executions.main.configuration, "includes", "excludes");
+        File main = mainDescriptor(project, executions.main);
         boolean tests = Boolean.parseBoolean(project.getProperties().getProperty("jolink.probe.testSourcesRequired", "true"));
-        File test = tests ? selectedDescriptor(project.getTestCompileSourceRoots(), executions.test.configuration, "testIncludes", "testExcludes") : null;
+        List<String> testRoots = executions.test.passes.isEmpty() ? project.getTestCompileSourceRoots() : executions.test.passes.get(0).roots;
+        File test = tests ? selectedDescriptor(testRoots, executions.test.configuration, "testIncludes", "testExcludes") : null;
         out.append(",\"jpms\":{");
-        scope(out, "main", session, project, executions.main, plugins, main, null, project.getCompileClasspathElements());
+        executions.main.moduleName = scope(out, "main", session, project, executions.main, plugins, main, null, project.getCompileClasspathElements());
         out.append(',');
         boolean useModules = tests && !"false".equalsIgnoreCase(value(executions.test.configuration, "useModulePath"));
-        scope(out, "test", session, project, executions.test, plugins, useModules ? test : null,
+        executions.test.moduleName = scope(out, "test", session, project, executions.test, plugins, useModules ? test : null,
                 useModules && test == null ? main : null, project.getTestClasspathElements());
         out.append('}');
     }
 
+    private static File mainDescriptor(MavenProject project, CompilerExecutions.Scope scope) throws Exception {
+        List<String> roots = scope.passes.isEmpty() ? project.getCompileSourceRoots() : scope.passes.get(0).roots;
+        return selectedDescriptor(roots, scope.configuration, "includes", "excludes");
+    }
+
+    static void appendPass(StringBuilder out, MavenSession session, MavenProject project, BuildPluginManager plugins,
+            CompilerExecutions executions, CompilerExecutions.Scope scope, CompilerExecutions.Pass pass,
+            List<String> classpath) throws Exception {
+        boolean test = scope == executions.test;
+        boolean enabled = !test || (Boolean.parseBoolean(project.getProperties().getProperty("jolink.probe.testSourcesRequired", "true"))
+                && !"false".equalsIgnoreCase(value(pass.configuration, "useModulePath")));
+        File descriptor = enabled ? selectedDescriptor(pass.roots, pass.configuration,
+                test ? "testIncludes" : "includes", test ? "testExcludes" : "excludes") : null;
+        File patch = test && enabled && descriptor == null ? mainDescriptor(project, executions.main) : null;
+        out.append(',');
+        scope(out, "jpms", session, project, scope, plugins, descriptor, patch, classpath);
+    }
+
     @SuppressWarnings("unchecked")
-    private static void scope(StringBuilder out, String label, MavenSession session, MavenProject project,
+    private static String scope(StringBuilder out, String label, MavenSession session, MavenProject project,
             CompilerExecutions.Scope scope, BuildPluginManager plugins, File descriptor, File patch,
             List<String> classpath) throws Exception {
         out.append('"').append(label).append("\":{");
@@ -82,13 +101,13 @@ final class ModuleConfiguration {
             for (String module : required) if (projectOutputs.containsKey(module)) selectedPaths.add(projectOutputs.get(module).getPath());
             for (String path : classpath) if (selectedPaths.contains(new File(path).getCanonicalPath())) modulepath.add(new File(path).getCanonicalPath());
         }
-        scope.moduleName = descriptor == null ? null : name;
-        ExportBuildWorldMojo.field(out, "moduleName", scope.moduleName, false);
+        ExportBuildWorldMojo.field(out, "moduleName", descriptor == null ? null : name, false);
         ExportBuildWorldMojo.field(out, "moduleDescriptor", descriptor == null ? null : descriptor.getCanonicalPath(), true);
         ExportBuildWorldMojo.field(out, "patchModule", patch == null ? null : name, true);
         ExportBuildWorldMojo.stringList(out, "modulePath", modulepath, true);
         ExportBuildWorldMojo.stringList(out, "addReads", patch == null ? Collections.emptyList() : Collections.singletonList(name + "=ALL-UNNAMED"), true);
         out.append('}');
+        return descriptor == null ? null : name;
     }
 
     private static Object parsed(Object manager, File descriptor) throws Exception {

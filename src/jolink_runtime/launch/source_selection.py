@@ -25,6 +25,7 @@ def ant_pattern(pattern, flags=0):
 
 class SourceSelection:
     def __init__(self, patterns):
+        self.intersection = SourceSelection(patterns["intersection"]) if patterns.get("intersection") else None
         flags = 0 if patterns.get("caseSensitive", True) else re.IGNORECASE
         self.includes = tuple(ant_pattern(p, flags) for p in patterns.get("includes", ()))
         self.also_includes = tuple(ant_pattern(p, flags) for p in patterns.get("also_includes", ()))
@@ -33,7 +34,9 @@ class SourceSelection:
     def accepts(self, relative):
         return (not self.includes or any(p.fullmatch(relative) for p in self.includes)) and (
             not self.also_includes or any(p.fullmatch(relative) for p in self.also_includes)
-        ) and not any(p.fullmatch(relative) for p in self.excludes)
+        ) and not any(p.fullmatch(relative) for p in self.excludes) and (
+            self.intersection is None or self.intersection.accepts(relative)
+        )
 
 
 def selected_files(root: Path, spec: dict, excluded=()) -> Iterator[Path]:

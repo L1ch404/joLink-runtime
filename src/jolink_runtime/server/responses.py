@@ -186,6 +186,8 @@ _FAILURE_FIELDS = (
     "main_compile_ok",
     "test_compile_ok",
     "test_execution_ids",
+    "execution_ids",
+    "scope",
     "post_apply_error_type",
     "source_file",
     "resource",

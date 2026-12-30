@@ -174,13 +174,14 @@ final class JavaCompileActions {
         // followProducers adds grammar/template inputs to this collection.
         // Preserve only JavaCompile's original file selection for the mirror.
         List<Map<String, Object>> sourceTrees = new ArrayList<>(sources.trees);
+        model.put("taskSourceTrees", sourceTrees);
+        if (!sources.files.isEmpty()) model.put("taskSourceFiles", new ArrayList<>(sources.files));
         Set<String> generated = new LinkedHashSet<>();
         Set<Task> producers = new LinkedHashSet<>();
         if (stages.plan(task) != null) model.put("generationStage", stages.plan(task));
         else sources.followProducers(task, producers, generated);
         if (!generated.isEmpty()) {
             model.put("generatedSourceDependencies", true);
-            model.put("taskSourceTrees", sourceTrees);
         }
         producers.addAll(stages.compilerInputs.get(task));
         if (!producers.isEmpty()) {

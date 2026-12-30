@@ -321,7 +321,6 @@ def test_differing_active_compiler_executions_are_not_silently_last_wins(tmp_pat
                                app_args=[str(port)], timeout=0)
                 observed = await call_workflow(session, "app", command, tmp_path / "mcp-calls.jsonl")
                 assert not observed["ok"] and observed.get("launch_phase") == "failed" and not observed.get("pid"), observed
-                error = observed["app"]
-                assert error["error_code"] == details["error_code"] and error["scope"] == details["scope"], observed
-                assert set(error["execution_ids"]) == set(details["execution_ids"]), observed
+                assert observed["error_code"] == details["error_code"] and observed["scope"] == details["scope"], observed
+                assert set(observed["execution_ids"]) == set(details["execution_ids"]), observed
     anyio.run(scenario)

@@ -230,13 +230,13 @@ def open_compile_session(configuration, *, store, project_root, module_root,
                                       "requested_agent_version": info["agent_version"]}
             raise
     workspace = store.claim(project_root=project_root, module_root=module_root, identity=identity,
-                            existing_only=existing_only)
+                            existing_only=existing_only, main_only=configuration.get("main_only", False))
     if workspace is None:
         return None
     if configuration.get("gradle_native") or configuration.get("maven_native"):
         factory = MavenNativeSession if configuration.get("maven_native") else GradleNativeSession
         return workspace, factory(workspace.root, configuration["modules"], module_root, build_java_home)
-    arguments = dict(identity["options"])
+    arguments = dict(workspace.identity["options"])
     for key in ("source_roots", "classpath_entries", "test_source_roots", "test_classpath_entries", "processor_entries"):
         arguments[key] = tuple(Path(p) for p in arguments[key])
     factory = PersistentJdtCompileSession

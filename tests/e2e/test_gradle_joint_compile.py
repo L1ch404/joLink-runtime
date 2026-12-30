@@ -128,12 +128,18 @@ def test_gradle_joint_compilation_keeps_live_and_test_outputs_separate(tmp_path,
         return await call_workflow(s, tool, args, tmp_path / "calls.jsonl")
     async def scenario():
         tests = dict(common, tests=["example.MixedTest"])
+        # A separate mixed-language producer is compiled by Gradle and
+        # consumed as an immutable binary by the Java-only JDT project.
+        backend = "jdt" if multi else "gradle_native"
         for reopened in (False, True):
             with (tmp_path/f"mcp-{reopened}.log").open("w") as log:
                 async with open_mcp_session(log,environment=env) as s:
                     try:
                         first = await call(s,"tests",tests)
-                        assert first.get("passed") and first.get("environment", {}).get("backend")=="gradle_native", first
+                        assert first.get("passed") and first["environment"]["backend"] == backend, first
+                        if multi:
+                            artifacts = tmp_path / "cache/jolink-runtime/gradle-artifacts"
+                            assert list(artifacts.rglob("Foreign.class"))
                         warm = await call(s,"tests",tests)
                         assert warm["compiled"] == 0 and warm["passed"]
                         started = await call(s,"app",launch)
@@ -146,18 +152,24 @@ def test_gradle_joint_compilation_keeps_live_and_test_outputs_separate(tmp_path,
                         lazy.write_text(lazy.read_text().replace("one","two"))
                         expected.write_text("java-two")
                         test = await call(s,"tests",tests)
-                        assert test.get("passed") and "compiled" not in test, test
+                        assert test.get("passed") and test["environment"]["backend"] == backend, test
                         detail = await call(s, "tests", dict(action="result", test_run_id=test["test_run_id"]))
-                        assert "compiled" not in detail and detail["passed"], detail
+                        assert detail["passed"] and detail.get("compiled") == test.get("compiled"), detail
+                        if not multi:
+                            assert "compiled" not in test and "compiled" not in detail
                         assert http() == "java-one" and http("lazy") == "one"
                         updated = await call(s,"app",dict(action="restart",timeout=30))
-                        assert updated.get("method")=="hotswap", updated
-                        assert "compiled" not in updated, updated
-                        for details in (False, True):
-                            state = dict((await fixture_call(s, "java_status", dict(action="status", details=details))).structuredContent)
-                            assert state["last_reload"]["reload_id"] == updated["reload_id"]
-                            assert "compiled" not in state["last_reload"]
-                        assert updated.get("environment", {}).get("backend")=="gradle_native" and http()=="java-two" and http("lazy")=="two"
+                        if multi:
+                            assert updated["method"] == "restart" and updated["pid"] != started["pid"], updated
+                            assert len(list(artifacts.rglob("Foreign.class"))) >= 2
+                        else:
+                            assert updated.get("method")=="hotswap", updated
+                            assert "compiled" not in updated, updated
+                            for details in (False, True):
+                                state = dict((await fixture_call(s, "java_status", dict(action="status", details=details))).structuredContent)
+                                assert state["last_reload"]["reload_id"] == updated["reload_id"]
+                                assert "compiled" not in state["last_reload"]
+                        assert updated["environment"]["backend"] == backend and http()=="java-two" and http("lazy")=="two"
                         saved = source.read_text()
                         source.write_text("BROKEN {")
                         for tool,args in (("tests", tests), ("app", dict(action="restart",timeout=30))):
@@ -186,7 +198,9 @@ def test_gradle_joint_compilation_keeps_live_and_test_outputs_separate(tmp_path,
                         assert (await call(s,"tests",tests))["passed"]
                         assert http() == "java-three"
                         restarted = await call(s,"app",dict(action="restart",timeout=30))
-                        assert restarted.get("method")=="restart" and restarted["restart_reason"]=="HOT_SWAP_REJECTED",restarted
+                        assert restarted.get("method")=="restart", restarted
+                        if not multi:
+                            assert restarted["restart_reason"]=="HOT_SWAP_REJECTED", restarted
                         assert restarted["pid"] != started["pid"] and http() == next_value
                     finally:
                         await fixture_call(s, "app",dict(action="stop"))

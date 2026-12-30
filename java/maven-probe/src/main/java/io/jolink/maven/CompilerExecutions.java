@@ -19,7 +19,31 @@ import org.codehaus.plexus.util.xml.Xpp3Dom;
 
 /** Select compiler inputs from Maven's lifecycle plan without running a compiler. */
 final class CompilerExecutions {
+    /** One configured Mojo, in lifecycle order. Its explicit roots replace, not
+     * extend, the project's default roots for this execution only. */
+    static final class Pass {
+        final String id, executable, jdkSource, output, source, target, release;
+        final Xpp3Dom configuration;
+        final List<String> roots;
+        final File generated;
+
+        Pass(String id, Xpp3Dom configuration, List<String> roots, String output, File generated,
+                String source, String target, String release, String executable, String jdkSource) {
+            this.id = id;
+            this.configuration = configuration;
+            this.roots = roots;
+            this.output = output;
+            this.generated = generated;
+            this.source = source;
+            this.target = target;
+            this.release = release;
+            this.executable = executable;
+            this.jdkSource = jdkSource;
+        }
+    }
+
     static final class Scope {
+        final List<Pass> passes = new ArrayList<>();
         final List<String> ids = new ArrayList<>();
         final List<Xpp3Dom> configurations = new ArrayList<>();
         Xpp3Dom configuration = new Xpp3Dom("configuration");
@@ -49,15 +73,19 @@ final class CompilerExecutions {
             return false;
         }
 
-        void add(String id, Xpp3Dom selected, File generatedDirectory, boolean strict) {
+        void add(Pass pass, boolean strict) {
             if (ids.isEmpty()) {
-                configuration = selected;
-                generatedSourceDirectory = generatedDirectory;
+                configuration = pass.configuration;
+                generatedSourceDirectory = pass.generated;
+                executable = pass.executable;
+                jdkSource = pass.jdkSource;
                 strictComparison = strict;
-            } else if (!Objects.equals(generatedSourceDirectory, generatedDirectory)
-                    || !equivalent(configuration, selected, strictComparison || strict, warningPolicies)) ambiguous = true;
-            ids.add(id);
-            configurations.add(selected);
+            } else if (!Objects.equals(executable, pass.executable)
+                    || !Objects.equals(generatedSourceDirectory, pass.generated)
+                    || !equivalent(configuration, pass.configuration, strictComparison || strict, warningPolicies)) ambiguous = true;
+            ids.add(pass.id);
+            configurations.add(pass.configuration);
+            passes.add(pass);
         }
     }
 
@@ -128,10 +156,18 @@ final class CompilerExecutions {
                 String actual = setting(execution, evaluator, "outputDirectory", "");
                 scope.standardOutputs &= !actual.isEmpty() && new File(expected).getCanonicalFile()
                         .equals(evaluator.alignToBaseDirectory(new File(actual)).getCanonicalFile());
+                String source = setting(execution, evaluator, "source", "");
                 String target = setting(execution, evaluator, "target", "");
-                if (scope == result.test) target = setting(execution, evaluator, "testTarget", target);
-                target = setting(execution, evaluator, "release", target);
-                if (scope == result.test) target = setting(execution, evaluator, "testRelease", target);
+                String release = setting(execution, evaluator, "release", "");
+                if (scope == result.test) {
+                    source = setting(execution, evaluator, "testSource", source);
+                    target = setting(execution, evaluator, "testTarget", target);
+                    release = setting(execution, evaluator, "testRelease", release);
+                }
+                if (!release.isEmpty()) source = target = release;
+                File output = actual.isEmpty() ? new File(expected) : evaluator.alignToBaseDirectory(new File(actual));
+                if (!release.isEmpty() && Boolean.parseBoolean(setting(execution, evaluator, "multiReleaseOutput", "false")))
+                    output = new File(output, "META-INF/versions/" + release);
                 try {
                     scope.highestTarget = Math.max(scope.highestTarget,
                         Integer.parseInt(target.startsWith("1.") ? target.substring(2) : target));
@@ -139,6 +175,9 @@ final class CompilerExecutions {
                     scope.standardOutputs = false; // Don't guess the runtime required by a merged output.
                 }
                 Set<String> selection = new HashSet<>();
+                List<String> roots = sourceRoots(execution, evaluator,
+                        scope == result.main ? project.getCompileSourceRoots() : project.getTestCompileSourceRoots());
+                for (String root : roots) selection.add("root:" + root);
                 String[] filters = scope == result.main ? new String[]{"includes", "excludes"} : new String[]{"testIncludes", "testExcludes"};
                 for (String filter : filters) {
                     Xpp3Dom patterns = selected.getChild(filter);
@@ -151,14 +190,12 @@ final class CompilerExecutions {
                 String executable = explicit.isEmpty()
                         ? toolchainCompiler(session, toolchains, execution, evaluator, snapshot)
                         : Boolean.parseBoolean(fork) ? explicit : null;
-                if (scope.ids.isEmpty()) {
-                    scope.executable = executable;
-                    scope.jdkSource = executable != null && explicit.isEmpty() ? "maven_toolchain"
-                            : Boolean.parseBoolean(fork) ? "maven_fork" : "build_jdk";
-                } else if (!Objects.equals(scope.executable, executable)) scope.ambiguous = true;
+                String jdkSource = executable != null && explicit.isEmpty() ? "maven_toolchain"
+                        : Boolean.parseBoolean(fork) ? "maven_fork" : "build_jdk";
                 // Option arity/validity below comes from the Maven JVM's javac.
                 // A fork/toolchain can use a different JDK (even with compilerId=javac).
-                scope.add(execution.getExecutionId(), selected, generated,
+                scope.add(new Pass(execution.getExecutionId(), selected, roots, output.getCanonicalPath(),
+                        generated, source, target, release, executable, jdkSource),
                         executable != null
                         || !"false".equalsIgnoreCase(fork)
                         || !"javac".equals(setting(execution, evaluator, "compilerId", "javac")));
@@ -170,6 +207,27 @@ final class CompilerExecutions {
         } finally {
             session.setCurrentProject(previous);
         }
+    }
+
+    private static List<String> sourceRoots(MojoExecution execution, PluginParameterExpressionEvaluator evaluator,
+            List<String> defaults) throws Exception {
+        Xpp3Dom roots = execution.getConfiguration().getChild("compileSourceRoots");
+        if (roots == null || roots.getChildCount() == 0 && roots.getValue() == null)
+            return new ArrayList<>(defaults);
+        List<Object> values = new ArrayList<>();
+        if (roots.getChildCount() > 0) {
+            for (Xpp3Dom entry : roots.getChildren()) values.add(MojoParameters.value(entry, evaluator));
+        } else {
+            Object value = MojoParameters.value(roots, evaluator);
+            if (value instanceof Collection) values.addAll((Collection<?>) value);
+            else if (value != null) Collections.addAll(values, value.toString().split(","));
+        }
+        List<String> paths = new ArrayList<>();
+        for (Object value : values) {
+            if (value == null || value.toString().trim().isEmpty()) continue;
+            paths.add(evaluator.alignToBaseDirectory(new File(value.toString().trim())).getCanonicalPath());
+        }
+        return paths;
     }
 
     // Same precedence as AbstractCompilerMojo: an explicit executable suppresses

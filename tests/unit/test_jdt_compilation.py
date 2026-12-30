@@ -473,6 +473,28 @@ def test_shared_main_preserves_the_dependency_boundary(plan, tmp_path):
     assert not matches_main(tests(), launch, plan)
 
 
+def test_launch_preserves_attached_tests_but_a_new_test_identity_replaces_them(plan, tmp_path):
+    store = JdtWorkspaceStore(tmp_path / "cache")
+    args = dict(project_root=plan.project_root, module_root=plan.module_root)
+    def identity(**module):
+        return {"options": {"split_tests": True, "modules": {"app": {"source_level": 8, **module}}}}
+
+    saved = identity(test_compiler={"source_level": 11})
+    previous = store.claim(**args, identity=saved)
+    (previous.root / "workspace").mkdir(parents=True)
+    previous.mark_initialized()
+    previous.release(clean=True)
+
+    launch = store.claim(**args, identity=identity(), main_only=True)
+    assert launch.reusable and not launch.refresh_tests and launch.identity == saved
+    launch.release(clean=True)
+    changed = identity(test_compiler={"source_level": 17})
+    tests = store.claim(**args, identity=changed)
+    assert tests.reusable and tests.refresh_tests and tests.identity == changed
+    tests.release(clean=True)
+    assert not store.claim(**args, identity=identity(source_level=17), main_only=True).reusable
+
+
 def test_lookup_only_never_resets_an_incompatible_workspace(plan, tmp_path):
     store = JdtWorkspaceStore(tmp_path / "cache")
     args = dict(project_root=plan.project_root, module_root=plan.module_root)

@@ -113,8 +113,12 @@ final class NativeCompilation {
                     if (!e.getForkedExecutions().isEmpty()) throw new MojoExecutionException("Native compilation cannot replay a fork: " + identity);
                     // A later pass can inline constants or load a processor from
                     // an earlier one. Its own source timestamps miss those inputs.
-                    if (compiler && (!compiled.add(e.getGoal()) || refresh.containsKey(e.getGoal())))
-                        refreshCompilerInputs(session, project, e, refresh.get(e.getGoal()), directory, log);
+                    if (compiler) {
+                        boolean laterPass = !compiled.add(e.getGoal());
+                        Element change = refresh.get(e.getGoal());
+                        if (laterPass || change != null)
+                            refreshCompilerInputs(session, project, e, change, laterPass, directory, log);
+                    }
                     log.info((postOnly ? "joLink test post-processing: " : "joLink native compilation: ") + identity);
                     plugins.executeMojo(session, e);
                     post.remove(identity);
@@ -141,7 +145,7 @@ final class NativeCompilation {
     /** Recheck affected goals through the mechanism their compiler Mojo provides.
      * Source selection and class cleanup remain the compiler's responsibility. */
     private static void refreshCompilerInputs(MavenSession session, MavenProject project, MojoExecution e,
-            Element change, File directory, Log log) throws Exception {
+            Element change, boolean laterPass, File directory, Log log) throws Exception {
         Path build = new File(project.getBuild().getDirectory()).getCanonicalFile().toPath();
         Path base = build.resolve("maven-status/maven-compiler-plugin").resolve(e.getGoal());
         Path status = base.resolve(e.getExecutionId()).toFile().getCanonicalFile().toPath();
@@ -151,8 +155,17 @@ final class NativeCompilation {
         Xpp3Dom incremental = config.getChild("useIncrementalCompilation");
         Object setting = incremental == null || incremental.getValue() == null ? null
                 : new PluginParameterExpressionEvaluator(session, e).evaluate(incremental.getValue());
-        if (change != null && Boolean.parseBoolean(change.getAttribute("removed")) &&
-                ("false".equalsIgnoreCase(String.valueOf(setting)) || !Files.isRegularFile(inputs) || !Files.isRegularFile(outputs))) {
+        // A removal in one source tree does not invalidate the ownership
+        // records of its siblings. Later passes always enable tracking below.
+        boolean removed = change != null && Boolean.parseBoolean(change.getAttribute("removed"));
+        if (removed) {
+            NodeList owners = change.getElementsByTagName("owner");
+            removed = owners.getLength() == 0;
+            for (int i = 0; i < owners.getLength(); i++)
+                removed |= e.getExecutionId().equals(((Element) owners.item(i)).getAttribute("id"));
+        }
+        if (removed && ((!laterPass && "false".equalsIgnoreCase(String.valueOf(setting)))
+                || !Files.isRegularFile(inputs) || !Files.isRegularFile(outputs))) {
             Path classes = compilerOutput(session, project, e);
             if (Files.isDirectory(classes)) try (java.util.stream.Stream<Path> tree = Files.walk(classes)) {
                 if (tree.anyMatch(p -> p.toString().endsWith(".class") && Files.isRegularFile(p))) {

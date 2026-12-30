@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import xml.etree.ElementTree as ET
 from dataclasses import replace
@@ -19,12 +20,18 @@ from .maven_compile_scope import (
 from .processor_path import jdt_processor_paths, processor_path, processor_settings
 from .module_configuration import module_configuration, unrepresented_patches
 from .maven_compiler_policy import native_compiler_required
+from .compile_tasks import compiler_task
 from .toolchain import JavaToolchainCandidate
 
 
 def compiler_environment(maven, scope, snapshot, build_jdk, *, test=False):
     """Maven resolves fork and toolchain precedence. Unknown launchers stay native."""
     executable = snapshot.get("testCompilerExecutable" if test else "compilerExecutable")
+    jdk, custom = _compiler_jdk(executable, build_jdk)
+    return maven._compiler_model(scope, build_jdk=jdk, runtime_jdk=jdk), jdk, custom
+
+
+def _compiler_jdk(executable, build_jdk):
     jdk = build_jdk
     custom = False
     # Maven's PATH starts with build_jdk/bin. A bare javac selects that JDK.
@@ -37,7 +44,64 @@ def compiler_environment(maven, scope, snapshot, build_jdk, *, test=False):
             jdk = candidate
         else:
             custom = True
-    return maven._compiler_model(scope, build_jdk=jdk, runtime_jdk=jdk), jdk, custom
+    return jdk, custom
+
+
+def _compiler_tasks(module, snapshot, root, build_jdk, local_outputs):
+    """Keep every active compiler pass. Do not inject its private roots into other Mojos."""
+    maven = MavenBuildSystemAdapter()
+    tasks = []
+    for test, prefix, roots_key in ((False, "compiler", "source_roots"), (True, "testCompiler", "test_source_roots")):
+        passes = snapshot.get(prefix + "Passes", ())
+        if not passes or (test and "test_compiler" not in module):
+            continue
+        settings = module["test_compiler"] if test else module
+        scope = "test" if test else "main"
+        roots = []
+        for index, item in enumerate(passes):
+            cfg = item["configuration"] if len(passes) > 1 else snapshot[prefix + "Configuration"]
+            xml = ET.fromstring(cfg)
+            profile = maven._compiler_argument_profile([xml])
+            details = settings
+            patterns = module.get("test_source_patterns" if test else "source_patterns", {})
+            if len(passes) > 1:
+                # The scope representative is not a defaults map: absence of an
+                # option (notably --release) is meaningful in each execution.
+                scoped = probe_compiler_scope(root, snapshot, test=test, configuration=cfg)
+                patterns = compiler_source_patterns(scoped, test=test)
+                jdk, custom = _compiler_jdk(item["executable"], build_jdk)
+                major = None if custom else jdk.compiler_major_version
+                proc = item.get("processing", {})
+                entries = processor_path(proc, local_outputs=local_outputs, compiler_major=major)
+                factories, lombok = jdt_processor_paths(proc, entries, local_outputs=local_outputs)
+                jpms = snapshot.get("jpms", {}).get(scope, {}) if index == 0 else item.get("jpms", {})
+                details = {
+                    **module_configuration(jpms, profile, basedir=module["module_root"]),
+                    "compiler_java_home": None if custom else str(jdk.home),
+                    "compiler_jdk_major": major,
+                    "compiler_jdk_source": item["jdkSource"],
+                    "method_parameters": compiler_parameters(scoped),
+                    "source_encoding": maven._source_encoding(scoped),
+                    "processor_entries": list(map(str, factories)),
+                    "lombok_entries": list(map(str, lombok)),
+                    "processor_names": proc.get("explicitProcessorNames", []),
+                }
+            paths = [p for p in item["roots"] if Path(p).suffix.lower() not in {".jar", ".zip"}]
+            roots.extend(paths)
+            task = compiler_task(item["id"], scope, paths, patterns, item["output"], details,
+                                 arguments_id=hashlib.sha256(cfg.encode()).hexdigest(), profile=profile)
+            task["generated_source_directory"] = item["generated"]
+            task["declared_release"] = maven._java_level(item["release"]) if item["release"] else None
+            for field in ("source", "target"):
+                if item[field]:
+                    task[field + "_level"] = maven._java_level(item[field])
+            tasks.append(task)
+        roots = list(dict.fromkeys(roots))
+        if roots != module[roots_key]:
+            module["registered_" + roots_key] = module[roots_key]
+            module[roots_key] = roots
+    if tasks:
+        module["compile_tasks"] = tasks
 
 
 def skipped_preparation_steps(modules) -> tuple[str, ...]:
@@ -319,6 +383,7 @@ def load_module_worlds(
                 settings = modules[-1]["test_compiler"]
                 for field in ("classpath", "module_path"):
                     settings[field] = [mapped for p in settings[field] if (mapped := views.get(p, p))]
+        _compiler_tasks(modules[-1], snapshot, root, build_jdk, local_outputs)
     bind_plugin_inputs(output, modules, target)
     return _consume_prepared_artifacts(modules, target)
 
