@@ -28,6 +28,7 @@ from .configuration_inputs import (
 )
 from .gradle_module_world import dormant_language_roots, mixed_sources_present
 from .probe_configuration import recorded_probe_inputs
+from .compiler_backend import backend_current
 from .lombok_agent import cached_agent_ready
 from .idea_environment import build_preferences_key
 
@@ -181,6 +182,9 @@ class ProjectLaunchCache:
                 _log_launch_cache_miss(build_system, "intent_changed")
                 return None
             plan_raw = raw["jdt_plan"]
+            if not backend_current(plan_raw.get("backend_selection")):
+                _log_launch_cache_miss(build_system, "jdt_engine_changed")
+                return None
             if not cached_agent_ready(plan_raw["compilation_configuration"], plan_raw.get("backend_selection")):
                 _log_launch_cache_miss(build_system, "lombok_agent_not_ready")
                 return None

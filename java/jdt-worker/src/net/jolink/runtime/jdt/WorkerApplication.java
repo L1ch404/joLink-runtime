@@ -455,8 +455,8 @@ public final class WorkerApplication implements IApplication {
 
         // Module discovery depends on the language level. Configure it before
         // resolving classpath entries, not after a Java-8 model was cached.
-        configureCompilerOptions(sourceLevel, methodParameters, aptProcessorsFile);
         javaModules.prepare(project);
+        configureCompilerOptions(sourceLevel, methodParameters, aptProcessorsFile);
         List<IClasspathEntry> classpath = new ArrayList<>();
         Set<String> testsIncluded = new LinkedHashSet<>();
         if (testClasspathFile != null) {
@@ -485,13 +485,13 @@ public final class WorkerApplication implements IApplication {
                     mainProjects.add(value.substring(8));
                     classpath.add(JavaCore.newProjectEntry(
                             new org.eclipse.core.runtime.Path("/" + value.substring(8)),
-                            new org.eclipse.jdt.core.IAccessRule[0], false,
+                            javaModules.outputRules(), false,
                             javaModules.attributes(value, project, JavaCore.newClasspathAttribute("without_test_code", Boolean.toString(!testsIncluded.contains(value.substring(8))))), false));
                     continue;
                 }
                 if (value.startsWith("workspace:/")) {
                     IPath folder = new org.eclipse.core.runtime.Path(value.substring("workspace:".length()));
-                    classpath.add(JavaCore.newLibraryEntry(folder, null, null));
+                    classpath.add(JavaCore.newLibraryEntry(folder, null, null, javaModules.outputRules(), new IClasspathAttribute[0], false));
                     continue;
                 }
                 Path entry = Paths.get(value);
@@ -499,7 +499,7 @@ public final class WorkerApplication implements IApplication {
                         org.eclipse.core.runtime.Path.fromOSString(
                                 entry.toAbsolutePath().normalize().toString()),
                         null,
-                        null, new org.eclipse.jdt.core.IAccessRule[0], javaModules.attributes(value, project), false));
+                        null, javaModules.accessRules(entry), javaModules.attributes(value, project), false));
             }
         }
         if (testClasspathFile != null) {
@@ -538,13 +538,13 @@ public final class WorkerApplication implements IApplication {
                     if (mainProjects.contains(value.substring(14))) continue;
                     classpath.add(JavaCore.newProjectEntry(
                             new org.eclipse.core.runtime.Path("/" + value.substring(14)),
-                            new org.eclipse.jdt.core.IAccessRule[0], false, javaModules.attributes("project:" + value.substring(14), project, testAttributes), false));
+                            javaModules.outputRules(), false, javaModules.attributes("project:" + value.substring(14), project, testAttributes), false));
                     continue;
                 }
                 if (value.startsWith("project:")) {
                     classpath.add(JavaCore.newProjectEntry(
                             new org.eclipse.core.runtime.Path("/" + value.substring(8)),
-                            new org.eclipse.jdt.core.IAccessRule[0], false,
+                            javaModules.outputRules(), false,
                             javaModules.attributes(value, project, testAttributes[0], JavaCore.newClasspathAttribute("without_test_code", "true")), false));
                     continue;
                 }
@@ -554,7 +554,7 @@ public final class WorkerApplication implements IApplication {
                                 entry.toAbsolutePath().normalize().toString()),
                         null,
                         null,
-                        new org.eclipse.jdt.core.IAccessRule[0],
+                        javaModules.accessRules(entry),
                         javaModules.attributes(value, project, testAttributes),
                         false));
             }
@@ -594,6 +594,7 @@ public final class WorkerApplication implements IApplication {
         options.put(JavaCore.COMPILER_COMPLIANCE, target);
         options.put(JavaCore.COMPILER_CODEGEN_TARGET_PLATFORM, target);
         options.put(JavaCore.COMPILER_RELEASE, releaseEnabled ? JavaCore.ENABLED : JavaCore.DISABLED);
+        javaModules.configurePackageVisibility(options, source);
         // Development output keeps source/line/local metadata for JDWP, even
         // when the native build disables debug information for release classes.
         options.put(JavaCore.COMPILER_SOURCE_FILE_ATTR, JavaCore.GENERATE);

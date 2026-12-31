@@ -499,7 +499,7 @@ def test_native_full_rebuild_can_hotswap_unchanged_module_descriptor(tmp_path):
                     assert updated.get("method") == "hotswap", updated
                     assert "module-info" not in updated.get("redefined_classes", [])
                     state = dict((await fixture_call(session, "java_status", dict(action="status"))).structuredContent)
-                    assert state.get("pid") == started["pid"], (started, state)
+                    assert state["app"]["pid"] == started["pid"], (started, state)
                     assert _http(port) == "example.app|none|v2|resource-v1"
                     assert hashlib.sha256(descriptor.read_bytes()).hexdigest() == before_digest
                     assert descriptor.stat().st_mtime_ns != before_stamp, "FULL must actually rewrite the descriptor"

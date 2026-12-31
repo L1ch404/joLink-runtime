@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cache
 import hashlib
 import json
 import logging
@@ -17,16 +18,27 @@ logger = logging.getLogger(__name__)
 JDT_FAILED = "JDT_INITIAL_COMPILE_FAILED"
 
 
+@cache
+def _engine_digest():
+    return hashlib.sha256(Path(__file__).with_name("jdt-product-candidate.json").read_bytes()).hexdigest()
+
+
+def backend_current(choice):
+    # A persisted native fallback can bypass Probe entirely. Re-test it
+    # after a compiler upgrade, never for a model that requires native tools.
+    return (not choice or not choice.get("jdt_failure")
+            or choice.get("jdt_engine") == _engine_digest())
+
+
 def remember_backend(model, system, inputs, previous):
     # Only called on a Probe miss. Never hash sources or startup/test arguments.
-    engine = Path(__file__).with_name("jdt-product-candidate.json")
-    digest = hashlib.sha256(engine.read_bytes())
+    digest = hashlib.sha256(_engine_digest().encode())
     digest.update(POLICY.encode())
     identity = [system, model["exportScope"], os.environ.get("JOLINK_WORKER_JAVA_HOME"), inputs]
     digest.update(json.dumps(identity, sort_keys=True, default=str).encode())
     key = digest.hexdigest()
     facts = dict(model, backendSystem=system, selectionKey=key)
-    if (isinstance(previous, dict) and previous.get("key") == key
+    if (isinstance(previous, dict) and previous.get("key") == key and backend_current(previous)
             and previous.get("backend") in ("jdt", system + "_native")):
         facts["verifiedBackend"] = previous["backend"]
         if previous.get("jdt_failure"):
@@ -43,6 +55,7 @@ def backend_selection(model, target):
         return None
     choice = {"key": model["selectionKey"], "backend": model["backendSystem"] + "_native" if native else "jdt"}
     if native and model.get("jdt_failure"):
+        choice["jdt_engine"] = _engine_digest()
         choice["jdt_failure"] = model["jdt_failure"]
     return choice
 

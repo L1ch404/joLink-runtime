@@ -26,6 +26,7 @@ from .configuration_inputs import (
     module_preparation_fields,
 )
 from .probe_configuration import recorded_probe_inputs
+from .compiler_backend import backend_current
 from .lombok_agent import cached_agent_ready
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,9 @@ class FastTestCache:
             ):
                 return None
             world = raw["world"]
+            if not backend_current(world.get("backend_selection")):
+                _log_cache_miss(build_system, "jdt_engine_changed")
+                return None
             if not cached_agent_ready(world["compilation_configuration"], world.get("backend_selection")):
                 _log_cache_miss(build_system, "lombok_agent_not_ready")
                 return None

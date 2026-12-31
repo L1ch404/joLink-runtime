@@ -16,6 +16,9 @@ import java.util.Set;
 
 import org.eclipse.core.resources.IProject;
 import org.eclipse.jdt.core.IClasspathAttribute;
+import org.eclipse.jdt.core.IAccessRule;
+import org.eclipse.jdt.internal.core.builder.ClasspathJrt;
+import org.eclipse.jdt.internal.compiler.env.IModule;
 import org.eclipse.jdt.internal.core.builder.ClasspathLocation;
 import org.eclipse.jdt.core.JavaCore;
 import org.eclipse.jdt.core.dom.AST;
@@ -33,6 +36,9 @@ final class JavaModuleSupport {
     private List<String> exports = List.of();
     private List<String> additionalRoots = List.of();
     private boolean moduleMode;
+    private final Map<String, IAccessRule> platformRules = new LinkedHashMap<>();
+    private static final IAccessRule[] NO_RULES = new IAccessRule[0];
+    private String classpathCompliance;
     private String releaseVersion;
 
     void setRelease(String release) {
@@ -50,8 +56,72 @@ final class JavaModuleSupport {
         additionalRoots = lines(rootsFile);
     }
 
+    private Set<String> selectedModules(ClasspathJrt image) {
+        Set<String> selected = new LinkedHashSet<>(image.getModuleNames(null));
+        selected.addAll(additionalRoots);
+        return selected;
+    }
+
+    private void protect(String pkg) {
+        platformRules.computeIfAbsent(pkg.replace('.', '/'), name ->
+                JavaCore.newAccessRule(new org.eclipse.core.runtime.Path(name + "/*"),
+                        IAccessRule.K_NON_ACCESSIBLE | IAccessRule.IGNORE_IF_BETTER));
+    }
+
+    private void platformExports(ClasspathJrt image) {
+        Set<String> selected = selectedModules(image);
+        for (String name : additionalRoots.isEmpty() ? selected : image.getModuleNames(selected)) {
+            IModule module = image.getModule(name);
+            if (module != null) for (IModule.IPackageExport pkg : module.exports()) {
+                if (!pkg.isQualified()) protect(new String(pkg.name()));
+            }
+        }
+        for (String export : exports) {
+            int slash = export.indexOf('/'), eq = export.indexOf('=');
+            if (slash > 0 && eq > slash && selected.contains(export.substring(0, slash))
+                    && List.of(export.substring(eq + 1).split(",")).contains("ALL-UNNAMED"))
+                protect(export.substring(slash + 1, eq));
+        }
+    }
+
+    // Directory and project outputs may not exist until the first build,
+    // and can acquire packages on later edits. No directory scan is needed.
+    IAccessRule[] outputRules() {
+        return platformRules.isEmpty() ? NO_RULES : platformRules.values().toArray(IAccessRule[]::new);
+    }
+
+    IAccessRule[] accessRules(Path entry) throws Exception {
+        if (classpathCompliance == null) return NO_RULES;
+        if (entry.getFileName().toString().equals("jrt-fs.jar")) {
+            if (platformRules.isEmpty())
+                platformExports(ClasspathLocation.forJrtSystem(entry.toString(), null, null, releaseVersion));
+            return NO_RULES;
+        }
+        if (platformRules.isEmpty() || !Files.isRegularFile(entry)) return outputRules();
+        // A fixed JAR has a cached package index; only attach matching rules.
+        ClasspathLocation library = ClasspathLocation.forLibrary(entry.toString(), null, null, false, classpathCompliance);
+        List<IAccessRule> rules = new ArrayList<>();
+        try {
+            platformRules.forEach((pkg, rule) -> {
+                if (library.isPackage(pkg, null)) rules.add(rule);
+            });
+        } finally {
+            library.cleanup();
+        }
+        return rules.toArray(IAccessRule[]::new);
+    }
+
+    void configurePackageVisibility(Map<String, String> options, String source) {
+        // Only plain Java 9+ classpaths follow javac's platform-first lookup.
+        boolean platformFirst = !moduleMode && JavaCore.compareJavaVersions(source, JavaCore.VERSION_9) >= 0;
+        classpathCompliance = platformFirst ? options.get(JavaCore.COMPILER_COMPLIANCE) : null;
+        options.put(JavaCore.COMPILER_IGNORE_UNNAMED_MODULE_FOR_SPLIT_PACKAGE,
+                platformFirst ? JavaCore.ENABLED : JavaCore.DISABLED);
+        if (platformFirst) options.put(JavaCore.COMPILER_PB_FORBIDDEN_REFERENCE, JavaCore.ERROR);
+    }
+
     void prepare(IProject project) throws Exception {
-        moduleMode = !modulePath.isEmpty() || patchModule != null || !reads.isEmpty() || !exports.isEmpty() || !additionalRoots.isEmpty()
+        moduleMode = !modulePath.isEmpty() || patchModule != null
                 || Files.isRegularFile(project.getLocation().toFile().toPath().resolve("src/module-info.java"));
         if (patchModule != null || modulePath.stream().noneMatch(e -> e.startsWith("project:"))) return;
         ModuleDeclaration descriptor = sourceModule(project);
@@ -75,7 +145,9 @@ final class JavaModuleSupport {
     IClasspathAttribute[] attributes(String entry, IProject project, IClasspathAttribute... existing) throws Exception {
         List<IClasspathAttribute> result = new ArrayList<>(List.of(existing));
         boolean platform = !entry.startsWith("project:") && Paths.get(entry).getFileName().toString().equals("jrt-fs.jar");
-        if ((platform && moduleMode) || modularEntries.contains(key(entry))) {
+        // Extra JPMS options require a modular JRT even for unnamed consumers.
+        boolean modularJrt = moduleMode || !reads.isEmpty() || !exports.isEmpty() || !additionalRoots.isEmpty();
+        if ((platform && modularJrt) || modularEntries.contains(key(entry))) {
             result.add(JavaCore.newClasspathAttribute(IClasspathAttribute.MODULE, "true"));
             if (patchModule != null && !platform && patchModule.equals(moduleName(entry, project))) {
                 result.add(JavaCore.newClasspathAttribute(IClasspathAttribute.PATCH_MODULE,
@@ -88,9 +160,7 @@ final class JavaModuleSupport {
             if (!additionalRoots.isEmpty()) {
                 // LIMIT_MODULES replaces the default roots; javac --add-modules extends them.
                 // Ask the project's target JRT (or its ct.sym release), not the Worker JVM, for the defaults.
-                Set<String> selected = new LinkedHashSet<>(
-                        ClasspathLocation.forJrtSystem(entry, null, null, releaseVersion).getModuleNames(null));
-                selected.addAll(additionalRoots);
+                Set<String> selected = selectedModules(ClasspathLocation.forJrtSystem(entry, null, null, releaseVersion));
                 result.add(JavaCore.newClasspathAttribute(IClasspathAttribute.LIMIT_MODULES, String.join(",", selected)));
             }
             if (!reads.isEmpty()) result.add(JavaCore.newClasspathAttribute(IClasspathAttribute.ADD_READS, String.join(":", reads)));

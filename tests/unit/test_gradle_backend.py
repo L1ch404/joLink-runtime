@@ -104,3 +104,13 @@ def test_no_second_attempt_on_cancellation_or_verified_jdt():
     with pytest.raises(JdtCompileError, match="diagnostics"):
         verify_backend(dict(model(), verifiedBackend="jdt"), start, cancelled)
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("system", ["gradle", "maven"])
+def test_stale_failure_cannot_be_reinstated_by_a_probe_with_the_same_key(system):
+    from jolink_runtime.launch.compiler_backend import remember_backend
+    facts = remember_backend(model(), system, [], None)
+    choice = backend_selection(dict(facts, jdt_failure={"error_count": 1}), {"native_compile": {}})
+    assert remember_backend(model(), system, [], choice)["verifiedBackend"] == system + "_native"
+    choice.pop("jdt_engine")
+    assert "verifiedBackend" not in remember_backend(model(), system, [], choice)

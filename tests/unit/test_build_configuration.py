@@ -754,3 +754,26 @@ def test_reopened_live_plan_keeps_its_own_preparation_baseline(model):
     model.save("launch")
     assert model.load("launch") is not None
     assert JdtLaunchService.configuration_rejection(old).data["error_code"] == "BUILD_CONFIGURATION_CHANGED"
+
+
+@pytest.mark.parametrize("kind", ["launch", "test"])
+@pytest.mark.parametrize("system", ["gradle", "maven"])
+def test_engine_upgrade_rechecks_cached_fallback_only(model, kind, system, monkeypatch):
+    import hashlib
+    from jolink_runtime.launch import compiler_backend
+
+    def save(choice):
+        model.world = replace(model.world, build_system=system, backend_selection=choice)
+        model.plan = replace(model.plan, backend_selection=choice)
+        model.save(kind)
+        return model.load(kind)
+
+    choice = compiler_backend.backend_selection({
+        "backendSystem": system, "selectionKey": "fixture", "jdt_failure": {"error_count": 1},
+    }, {"native_compile": {}})
+    assert save(choice) is not None
+    monkeypatch.setattr(compiler_backend, "_engine_digest", lambda: hashlib.sha256(b"new compiler").hexdigest())
+    assert model.load(kind) is None
+    assert save({k: v for k, v in choice.items() if k != "jdt_engine"}) is None
+    assert save(None) is not None
+    assert save({"backend": "jdt", "key": "fixture"}) is not None

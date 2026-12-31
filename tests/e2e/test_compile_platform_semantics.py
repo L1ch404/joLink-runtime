@@ -260,7 +260,7 @@ def test_source_target_8_vs_release_8_under_jdk17(tmp_path, system):
                     assert reloaded.get("ok") and reloaded.get("method") == "hotswap", reloaded
                     assert http_body() == "v2:52"
 
-                    before_pid = (await fixture_call(session, "java_status", {"action": "status"})).structuredContent["pid"]
+                    before_pid = (await fixture_call(session, "java_status", {"action": "status"})).structuredContent["app"]["pid"]
                     restarted = await call("app", dict(action="restart", hotswap=False, timeout=30))
                     assert restarted.get("startup_state") == "ready" and restarted["pid"] != before_pid, restarted
                     assert http_body() == "v2:52"
