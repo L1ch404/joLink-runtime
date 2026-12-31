@@ -46,6 +46,13 @@ def test_persistent_producer_tests_are_separate_from_application(tmp_path, layou
 <outputDirectory>${project.build.directory}/attachments</outputDirectory>
 <includes><include>lib/Fixture.class</include><include>fixture.txt</include></includes>
 </configuration></execution></executions></plugin>""" if filtered else ""
+    if layout == "classpath":
+        # A producer test sees the pre-package classes, not the filtered
+        # JAR which its downstream consumers see. The constant is inlined.
+        attachment = """<plugin><artifactId>maven-jar-plugin</artifactId><configuration>
+          <excludes><exclude>lib/Internal.class</exclude></excludes></configuration></plugin>"""
+        write("lib/src/main/java/lib/Internal.java",
+              'package lib; class Internal { static final String PREFIX=""; }')
     write("lib/pom.xml", header + """<artifactId>lib</artifactId>
 <build><testSourceDirectory>checks</testSourceDirectory><testOutputDirectory>${project.build.directory}/fixture-classes</testOutputDirectory>
 <plugins><plugin><artifactId>maven-antrun-plugin</artifactId><version>3.2.0</version><executions>
@@ -83,6 +90,8 @@ public class Fixture {
  }
 }""")
     resource = write("lib/src/test/resources/fixture.txt", "X")
+    if layout == "classpath":
+        helper.write_text(helper.read_text().replace('return Value.get()', 'return Internal.PREFIX + Value.get()'))
     expected = write("expected.txt", "prod-one-X")
     app = write("app/src/main/java/app/App.java", """package app;
 public class App {

@@ -120,6 +120,21 @@ final class TestRuntimeConfiguration {
                     ? descriptor(project, session, plugin, goal, kind, plugins, plans) : null;
             if (descriptor != null) bindProperties(config, descriptor, evaluator, project, session);
             resolve(config, evaluator);
+            // Fast Test does not run coverage preparation. Only remove the
+            // unbound placeholders of actual prepare-agent executions.
+            Xpp3Dom line = config.getChild("argLine");
+            if (line != null && line.getValue() != null && line.getValue().contains("${")) {
+                for (Plugin producer : project.getBuildPlugins()) {
+                    for (PluginExecution e : producer.getExecutions()) {
+                        if ("none".equals(e.getPhase()) || !e.getGoals().contains("prepare-agent")) continue;
+                        Xpp3Dom agent = project.getGoalConfiguration(producer.getGroupId(), producer.getArtifactId(),
+                                e.getId(), "prepare-agent");
+                        if (agent == null || agent.getChild("propertyName") == null) continue;
+                        Object property = evaluator.evaluate(agent.getChild("propertyName").getValue());
+                        if (property != null) line.setValue(line.getValue().replace("${" + property + "}", ""));
+                    }
+                }
+            }
             if (descriptor != null && !"runtime".equals(System.getProperty("jolink.probe.scope"))) {
                 excludeTestDependencies(out, project, config, session, plugins, descriptor);
                 projectPaths(config, project, evaluator);

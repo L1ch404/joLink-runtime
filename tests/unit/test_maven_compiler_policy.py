@@ -28,6 +28,17 @@ def test_compiler_policy_preserves_native_semantics(configuration, args, native)
                                     classify_compiler_arguments(args)) is native
 
 
+def test_scalar_and_nested_compiler_args_have_the_same_meaning():
+    from jolink_runtime.launch.maven import MavenBuildSystemAdapter
+
+    def arguments(xml):
+        return MavenBuildSystemAdapter._compiler_argument_values(
+            ET.fromstring(f"<configuration><compilerArgs>{xml}</compilerArgs></configuration>"))
+
+    assert arguments("-Xlint") == arguments("<arg>-Xlint</arg>") == ("-Xlint",)
+    assert arguments("-Xlint,-parameters") == ("-Xlint", "-parameters")
+
+
 def test_probe_executable_selects_compiler_independently_per_scope(tmp_path):
     from jolink_runtime.launch.maven import MavenBuildSystemAdapter
     from jolink_runtime.launch.maven_module_world import compiler_environment
@@ -52,3 +63,12 @@ def test_probe_executable_selects_compiler_independently_per_scope(tmp_path):
     snapshot["compilerExecutable"] = str(tmp_path / "wrapper" / "bin" / build.javac_executable.name)
     _, _, native = compiler_environment(adapter, scope, snapshot, build)
     assert native
+
+
+def test_worker_heap_combines_the_production_graph_and_checks_bounds():
+    from jolink_runtime.launch.maven_module_world import main_worker_heap
+    from jolink_runtime.launch.maven_probe import MavenProbeError
+
+    assert main_worker_heap([{"worker_min_heap_mb": 256}, {"worker_max_heap_mb": 512}]) == (256, 512)
+    with pytest.raises(MavenProbeError, match="Xms"):
+        main_worker_heap([{"worker_min_heap_mb": 256}, {"worker_max_heap_mb": 128}])

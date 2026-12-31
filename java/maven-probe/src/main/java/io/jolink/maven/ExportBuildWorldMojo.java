@@ -19,6 +19,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.HashMap;
 import java.util.Properties;
 import java.util.Set;
 import java.util.jar.JarEntry;
@@ -51,7 +52,7 @@ import org.codehaus.plexus.util.xml.Xpp3Dom;
 )
 public final class ExportBuildWorldMojo extends AbstractMojo {
     private static final String SCHEMA = "jolink.maven-build-world-probe.v2";
-    private static final String PROBE_VERSION = "0.1.0-fasttest109";
+    private static final String PROBE_VERSION = "0.1.0-fasttest120";
     private static final String IMPLEMENTATION_ID_RESOURCE =
         "/META-INF/jolink/probe-implementation-id.txt";
     private static final String PROCESSOR_SERVICE =
@@ -195,8 +196,8 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
         final List<String> classpath;
         final List<String> testClasspath;
         try {
-            classpath = project.getCompileClasspathElements();
-            testClasspath = project.getTestClasspathElements();
+            classpath = withPreparedClasses(project.getCompileClasspathElements());
+            testClasspath = testsRequired() ? withPreparedClasses(project.getTestClasspathElements()) : Collections.emptyList();
         } catch (DependencyResolutionRequiredException error) {
             throw new MojoExecutionException("Compile/test classpath is unresolved", error);
         }
@@ -243,8 +244,6 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
         ProcessorFacts processors,
         ProcessorFacts testProcessors
     ) throws MojoExecutionException {
-        RunnerSupportFacts runnerSupport =
-            junitPlatformRunnerSupport(testClasspath);
         StringBuilder out = new StringBuilder(4096);
         out.append('{');
         field(out, "schema", SCHEMA, false);
@@ -390,6 +389,8 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
         stringList(out, "postTestKinds", contextPaths(SourcePreparation.POST_KINDS), true);
         stringList(out, "postTestOutputs", contextPaths(SourcePreparation.POST_OUTPUTS), true);
         field(out, "buildDirectory", project.getBuild().getDirectory(), true);
+        stringList(out, "compilerJavaHeaders", contextPaths(SourcePreparation.JAVA_HEADERS), true);
+        stringList(out, "testCompilerInputs", contextPaths(SourcePreparation.TEST_COMPILER_INPUTS), true);
         stringList(out, "postTestInputs", contextPaths(SourcePreparation.POST_INPUTS), true);
         stringList(out, "postTestProducts", contextPaths(SourcePreparation.POST_PRODUCTS), true);
         if (System.getProperty("jolink.probe.testPlugins") != null)
@@ -452,6 +453,40 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
         stringList(out, "preparedTestResourceDirectories", contextPaths(ResourcePreparation.TEST), true);
         stringList(out, "skippedPreparationExecutions", contextPaths(SourcePreparation.SKIPPED), true);
         out.append(",\"testRuntime\":{");
+        if (testsRequired()) appendTestRuntime(out, testClasspath);
+        out.append('}');
+        configurationSnapshot.appendTo(out);
+        out.append(",\"reactorProjects\":[");
+        appendReactorProjects(out);
+        out.append(']');
+        out.append('}').append('\n');
+        return out.toString();
+    }
+
+    // A JDT project substitutes its own bin for the Maven output directory.
+    // Keep the other compiler's binaries beside the corresponding reactor entry.
+    private List<String> withPreparedClasses(List<String> paths) throws MojoExecutionException {
+        Map<String,String> prepared = new HashMap<>();
+        for (MavenProject p : session.getProjects()) {
+            Object directory = p.getContextValue(ResourcePreparation.BINARIES);
+            if (directory != null) prepared.put(canonical(new File(p.getBuild().getOutputDirectory())), directory.toString());
+        }
+        if (prepared.isEmpty()) return paths;
+        List<String> result = new ArrayList<>();
+        for (String path : paths) {
+            result.add(path);
+            String binaries = prepared.get(canonical(new File(path)));
+            if (binaries != null) result.add(binaries);
+        }
+        return result;
+    }
+
+    private boolean testsRequired() {
+        return Boolean.parseBoolean(project.getProperties().getProperty("jolink.probe.testSourcesRequired", "true"));
+    }
+
+    private void appendTestRuntime(StringBuilder out, List<String> testClasspath) throws MojoExecutionException {
+        RunnerSupportFacts runnerSupport = junitPlatformRunnerSupport(testClasspath);
         stringList(
             out,
             "runnerSupportClasspathElements",
@@ -493,9 +528,9 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
             unsupportedTestCompilerConfigurationNames(),
             true
         );
-        out.append('}');
-        configurationSnapshot.appendTo(out);
-        out.append(",\"reactorProjects\":[");
+    }
+
+    private void appendReactorProjects(StringBuilder out) throws MojoExecutionException {
         List<MavenProject> projects = session.getProjects();
         if (projects == null) {
             projects = Collections.emptyList();
@@ -520,9 +555,6 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
             );
             out.append('}');
         }
-        out.append(']');
-        out.append('}').append('\n');
-        return out.toString();
     }
 
     private RunnerSupportFacts junitPlatformRunnerSupport(

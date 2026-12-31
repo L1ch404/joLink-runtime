@@ -26,6 +26,8 @@ final class SourcePreparation {
     static final String SKIPPED = "jolink.preparation.skipped";
     static final String ROOTS = "jolink.preparation.roots";
     static final String POST_TEST = "jolink.post.test.executions";
+    static final String JAVA_HEADERS = "jolink.compiler.java.headers";
+    static final String TEST_COMPILER_INPUTS = "jolink.test.compiler.inputs";
     static final String POST_INPUTS = "jolink.post.test.inputs";
     static final String POST_PRODUCTS = "jolink.post.test.products";
     static final String POST_KINDS = "jolink.post.test.kinds";
@@ -53,6 +55,8 @@ final class SourcePreparation {
         List<String> post = new ArrayList<>();
         List<String> postKinds = new ArrayList<>();
         Set<String> postOutputs = new LinkedHashSet<>();
+        Set<String> javaHeaders = new LinkedHashSet<>();
+        Set<String> testCompilerInputs = new LinkedHashSet<>();
         Set<String> postInputs = new LinkedHashSet<>();
         session.setCurrentProject(project);
         try (ResourcePreparation resources = new ResourcePreparation();
@@ -62,15 +66,23 @@ final class SourcePreparation {
             boolean plugin = "maven-plugin".equals(project.getPackaging())
                     || project.getPlugin("org.apache.maven.plugins:maven-plugin-plugin") != null;
             List<Object> tasks = Collections.singletonList(new LifecycleTask(front != null ? "prepare-package" :
-                    tests ? "process-test-classes" : plugin ? "process-classes" : "process-resources"));
-            boolean compiledTests = false;
+                    tests ? "process-test-classes" : plugin ? "process-classes" : "compile"));
+            boolean compiledMain = false, compiledTests = false;
             for (MojoExecution execution : plans.calculateExecutionPlan(session, project, tasks, false).getMojoExecutions()) {
                 String phase = execution.getLifecyclePhase();
+                if (NativeCompilation.compilerGoal(execution, "compile")) {
+                    compiledMain = true;
+                    continue;
+                }
                 if (tests && NativeCompilation.compilerGoal(execution, "testCompile")) {
                     compiledTests = true;
                     continue;
                 }
                 boolean resource = ResourcePreparation.handles(execution);
+                boolean mainCompiler = !compiledMain && "compile".equals(execution.getGoal())
+                        && (MAIN.contains(phase) || "compile".equals(phase));
+                boolean testCompiler = tests && !compiledTests && (TEST.contains(phase) || "test-compile".equals(phase))
+                        && testCompilerGoal(execution.getGoal());
                 // The packaging can bind descriptor without any explicit POM execution.
                 boolean descriptor = "org.apache.maven.plugins".equals(execution.getGroupId())
                         && "maven-plugin-plugin".equals(execution.getArtifactId()) && "descriptor".equals(execution.getGoal())
@@ -80,7 +92,8 @@ final class SourcePreparation {
                 boolean afterCompile = tests && ("process-test-classes".equals(phase)
                         || (compiledTests && "test-compile".equals(phase)));
                 boolean lateFrontend = front != null && (front.builds(execution) || front.copies(execution));
-                if (!descriptor && ((!MAIN.contains(phase) && !(tests && TEST.contains(phase)) && !afterCompile && !lateFrontend) ||
+                if (!descriptor && ((!MAIN.contains(phase) && !(tests && TEST.contains(phase)) && !afterCompile && !lateFrontend
+                        && !mainCompiler && !testCompiler) ||
                         !(resource || isDeclared(project, execution)))) continue;
                 plans.setupMojoExecution(session, project, execution);
                 RequestedTests.configure(project, execution, execution.getConfiguration());
@@ -111,6 +124,14 @@ final class SourcePreparation {
                     postKinds.add("plugin-descriptor");
                     continue;
                 }
+                // A test compiler can depend on production bytecode. Reuse the private
+                // test-compiler stage. On native builds Maven retains the goal order.
+                if (testCompiler) {
+                    post.add(identity);
+                    postKinds.add(languageCompiler(execution) ? "before-language-compiler" : "before-test-compiler");
+                    testCompilerInputs.addAll(compilerInputs(session, project, execution, build, true));
+                    continue;
+                }
                 if (afterCompile) {
                     post.add(identity);
                     PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, execution);
@@ -126,6 +147,20 @@ final class SourcePreparation {
                 PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, execution);
                 ReplacerInputs replacer = ReplacerInputs.describe(execution, evaluator);
                 Xpp3Dom fileConfiguration = replacer == null ? execution.getConfiguration() : replacer.otherConfiguration;
+                if (mainCompiler && resources.compile(session, project, execution, plugins)) {
+                    Set<String> referenced = compilerInputs(session, project, execution, build, false);
+                    // Source-only Java roots are used for symbol resolution by
+                    // the language front end. javac/JDT owns the actual methods.
+                    if (languageCompiler(execution)) {
+                        for (String root : project.getCompileSourceRoots()) {
+                            String path = new File(root).getCanonicalPath();
+                            if (referenced.remove(path)) javaHeaders.add(path);
+                        }
+                    }
+                    inputs.addAll(referenced);
+                    executions.add(identity);
+                    continue;
+                }
                 collectPaths(fileConfiguration, evaluator, project, paths, resource);
                 Map<String, FileTime> before = resource ? Collections.emptyMap() : namedBuildFiles(paths, build);
                 log.info("joLink source preparation: " + identity + " (" + phase + ")");
@@ -179,6 +214,8 @@ final class SourcePreparation {
             for (String path : postInputs) if (new File(path).toPath().startsWith(build)) products.add(path);
             postInputs.removeAll(products);
             project.setContextValue(POST_PRODUCTS, new ArrayList<>(products));
+            project.setContextValue(JAVA_HEADERS, new ArrayList<>(javaHeaders));
+            project.setContextValue(TEST_COMPILER_INPUTS, new ArrayList<>(testCompilerInputs));
             project.setContextValue(POST_INPUTS, new ArrayList<>(postInputs));
             project.setContextValue(POST_TEST, post);
             project.setContextValue(POST_KINDS, postKinds);
@@ -227,6 +264,40 @@ final class SourcePreparation {
         return roots;
     }
 
+    static boolean testCompilerGoal(String goal) {
+        return Arrays.asList("testCompile", "test-compile", "compileTests").contains(goal);
+    }
+
+    // Only skip an empty compiler when we know its source languages. A custom
+    // compile goal may consume a model or schema rather than a source tree.
+    private static boolean languageCompiler(MojoExecution execution) {
+        return Arrays.asList("org.jetbrains.kotlin:kotlin-maven-plugin", "net.alchim31.maven:scala-maven-plugin",
+                "org.codehaus.gmavenplus:gmavenplus-plugin").contains(execution.getGroupId() + ":" + execution.getArtifactId());
+    }
+
+    private static Set<String> compilerInputs(MavenSession session, MavenProject project, MojoExecution execution,
+            Path build, boolean tests) throws Exception {
+        Set<String> paths = new LinkedHashSet<>();
+        Xpp3Dom config = execution.getConfiguration();
+        if (config != null) {
+            PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, execution);
+            for (Xpp3Dom child : config.getChildren()) {
+                String name = child.getName().toLowerCase(Locale.ROOT);
+                if (name.contains("classpath") || name.contains("cache") || name.contains("output")) continue;
+                if (child.getChildCount() > 0) collectPaths(child, evaluator, project, paths, false, true);
+                else collectValue(MojoParameters.value(child, evaluator),
+                        name.contains("sourcedir") || "java.io.File".equals(child.getAttribute("implementation")),
+                        evaluator, project, paths, true);
+            }
+        }
+        paths.removeIf(p -> new File(p).toPath().startsWith(build));
+        if (languageCompiler(execution)) {
+            for (File path : SourceModuleSelection.languageRoots(project, tests)) paths.add(path.getCanonicalPath());
+            if (tests) paths.addAll(project.getTestCompileSourceRoots());
+        }
+        return paths;
+    }
+
     private static void collectPaths(Xpp3Dom configuration, PluginParameterExpressionEvaluator evaluator,
             MavenProject project, Set<String> paths, boolean resourceExecution) throws Exception {
         collectPaths(configuration, evaluator, project, paths, resourceExecution, false);
@@ -236,6 +307,9 @@ final class SourcePreparation {
             MavenProject project, Set<String> paths, boolean resourceExecution, boolean post) throws Exception {
         if (configuration == null) return;
         for (Xpp3Dom child : configuration.getChildren()) {
+            // Maven's plugin status ledgers are rewritten by the other scope;
+            // they are not user inputs or generated sources.
+            if ("statusDirectory".equals(child.getName()) && !post) continue;
             // ResourcePreparation exports these with their selection patterns;
             // flattening them to directories also tracks excluded Java/temp files.
             if (resourceExecution && "resources".equals(child.getName())) continue;
@@ -284,12 +358,12 @@ final class SourcePreparation {
             return;
         }
         if (!(evaluated instanceof String) && !(evaluated instanceof File)) return;
+        if (evaluated.toString().contains("*") || evaluated.toString().contains("?")) return;
         File file = evaluator.alignToBaseDirectory(evaluated instanceof File ? (File)evaluated : new File((String)evaluated));
         // Pattern/enum/text options are not paths. Check existence before
         // canonicalizing them (notably wildcard patterns on Windows).
         if (!file.exists() && !fileParameter && !(evaluated instanceof File)
-                && !(post && new File(String.valueOf(evaluated)).isAbsolute()
-                    && !file.getPath().contains("*") && !file.getPath().contains("?"))) return;
+                && !(post && new File(String.valueOf(evaluated)).isAbsolute())) return;
         Path path = file.getCanonicalFile().toPath();
         // A context/basedir value must not become a scan of the entire repo.
         if (project.getBasedir().getCanonicalFile().toPath().startsWith(path)) return;

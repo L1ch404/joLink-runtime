@@ -91,6 +91,12 @@ public class NAME {
                     override = await check("ToolTest", java_home=env["JAVA_HOME"])
                     assert override["passed"] and observed("ToolTest").startswith("17:")
                     chains.write_text(configured)
+                    # The V2 session override outlives a single run, even when
+                    # a toolchain becomes available again. Reset just that field.
+                    assert (await check("ToolTest"))["passed"] and observed("ToolTest").startswith("17:")
+                    reset = await session.call_tool("java_project_config", {
+                        "project_path": str(root), "scope": "session", "reset": ["test_jdk_home"]})
+                    assert reset.structuredContent["ok"], reset.structuredContent
                     assert (await check("ToolTest"))["passed"] and observed("ToolTest").startswith("1.8:")
 
     anyio.run(scenario)

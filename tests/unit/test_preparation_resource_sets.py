@@ -281,3 +281,34 @@ def test_old_unfiltered_model_is_refreshed_without_deleting_compiled_outputs(mod
     compiled.write_bytes(b"existing bytecode")
     assert model.load(kind) is None
     assert compiled.read_bytes() == b"existing bytecode"
+
+
+@pytest.mark.parametrize("kind", ["test", "launch"])
+@pytest.mark.parametrize("change", ["constant", "signature", "record", "annotation", "delete"])
+def test_language_compiler_watches_declarations_not_method_bodies(model, kind, change):
+    source = model.root / "shared" / "Mixed.java"
+    source.parent.mkdir()
+    text = """package example;
+    record Mixed(@A({"t"}) int a) {
+      static final String CONSTANT = "old";
+      @A({"b", "c"}) String name() { if (a > 0) { return "}"; } return "a"; }
+      record Nested(int x) {}
+    }"""
+    source.write_text(text)
+    spec = {"directory": str(source.parent), "java_headers": "utf-8"}
+    model.plan = replace(model.plan, preparation_resource_sets=(spec,))
+    model.world = replace(model.world, modules=({
+        "module_root": str(model.root), "preparation_resource_sets": [spec],
+    },))
+    model.save(kind)
+    source.write_text(text.replace('return "a";', '/* } */ return "longer";'))
+    assert model.load(kind) is not None
+    _named_output_digest.cache_clear()
+    assert model.load(kind) is not None
+    if change == "delete":
+        source.unlink()
+    else:
+        before, after = {"constant": ("old", "new value"), "signature": ("name()", "name(int a)"),
+                         "record": ("int x", "double x"), "annotation": ('"b"', '"d"')}[change]
+        source.write_text(text.replace(before, after))
+    assert model.load(kind) is None

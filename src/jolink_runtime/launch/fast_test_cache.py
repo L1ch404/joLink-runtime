@@ -36,7 +36,7 @@ def _log_cache_miss(build_system: str, reason: str, detail=None) -> None:
 
 
 def _schema(build_system):
-    return "jolink.fast-test-world.v52" if build_system == "maven" else "jolink.fast-test-world.v44"
+    return "jolink.fast-test-world.v53" if build_system == "maven" else "jolink.fast-test-world.v44"
 
 
 def _paths(values) -> tuple[Path, ...]:
@@ -82,8 +82,9 @@ class FastTestCache:
         ).hexdigest()[:24]
         return self.root / key
 
-    def workspace_store(self, project: Path, build_system: str) -> JdtWorkspaceStore:
-        return JdtWorkspaceStore(self._directory(project, build_system) / "workspace")
+    def workspace_store(self, project: Path, build_system: str, *, native=False) -> JdtWorkspaceStore:
+        name = "native-workspace" if native else "workspace"
+        return JdtWorkspaceStore(self._directory(project, build_system) / name)
 
     def probe_inputs(self, project, system):
         return recorded_probe_inputs(self._directory(project, system) / "build-world.json", "inputs", _schema(system))

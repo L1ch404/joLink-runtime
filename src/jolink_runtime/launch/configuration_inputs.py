@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from ..core.diagnostic_logging import log_diagnostic
+from .java_source_layout import java_headers
 from .maven_reactor import maven_build_root
 from .source_selection import selected_files
 
@@ -142,7 +143,9 @@ def configuration_file_stamps(paths, *, gradle=False):
 
 
 @lru_cache(maxsize=256)
-def _named_output_digest(path, observed_stat):
+def _named_output_digest(path, observed_stat, java_encoding=None):
+    if java_encoding:
+        return hashlib.sha256(java_headers(path.read_bytes(), java_encoding)).hexdigest()
     # The key is the observed file identity, not just the pathname. Ordinary
     # resources and directories never enter this cache.
     with path.open("rb") as f:
@@ -174,24 +177,24 @@ def preparation_stamps(paths, roots=(), resource_sets=(), named_outputs=(), base
     result = {}
     named = set(map(str, named_outputs))
     generated = set(map(Path, generated_roots))
+    def by_content(path, stat, encoding=None):
+        observed = [stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_dev, stat.st_ino]
+        old = (baseline or {}).get(str(path))
+        if isinstance(old, dict) and old.get("stat") == observed:
+            return old
+        digest = _named_output_digest(path, tuple(observed), encoding)
+        if isinstance(old, dict) and old.get("sha256") == digest:
+            # Only advance the stat hint after verifying identical contents.
+            old["stat"] = observed
+            return old
+        return {"stat": observed, "sha256": digest}
+
     for path in expand_configuration_inputs(dict.fromkeys(paths)):
         try:
             stat = path.stat()
             name = str(path)
             if S_ISREG(stat.st_mode) and (name in named or is_generated_java(path, generated)):
-                observed = [stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_dev, stat.st_ino]
-                old = (baseline or {}).get(name)
-                if isinstance(old, dict) and old.get("stat") == observed:
-                    result[name] = old
-                else:
-                    digest = _named_output_digest(path, tuple(observed))
-                    if isinstance(old, dict) and old.get("sha256") == digest:
-                        # Only advance the stat hint after verifying identical bytes.
-                        # Large regenerated trees can exceed the digest LRU.
-                        old["stat"] = observed
-                        result[name] = old
-                    else:
-                        result[name] = {"stat": observed, "sha256": digest}
+                result[name] = by_content(path, stat)
             else:
                 result[name] = [stat.st_mtime_ns, stat.st_size] if S_ISREG(stat.st_mode) else "directory"
         except FileNotFoundError:
@@ -203,7 +206,10 @@ def preparation_stamps(paths, roots=(), resource_sets=(), named_outputs=(), base
             stat = path.stat()
             # A generated resource may also be an explicitly observed output.
             # Preserve that content-aware comparison over the broad resource tree.
-            result.setdefault(str(path), [stat.st_mtime_ns, stat.st_size])
+            if resource.get("java_headers") and path.suffix == ".java":
+                result.setdefault(str(path), by_content(path, stat, resource["java_headers"]))
+            else:
+                result.setdefault(str(path), [stat.st_mtime_ns, stat.st_size])
     return result
 
 

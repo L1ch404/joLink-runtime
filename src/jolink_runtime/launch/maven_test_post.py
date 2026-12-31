@@ -19,7 +19,7 @@ from .jdt_compile_session import JdtCompileError
 from .jdt_modules import module_name
 from .java_source_layout import javadoc_declarations
 from .jdt_workspace_store import _atomic_json
-from .maven_native_session import maven_execution_command, prepare_execution_probe
+from .maven_native_session import copy_resources, maven_execution_command, prepare_execution_probe
 from .toolchain import JavaToolchainResolver
 
 logger = logging.getLogger(__name__)
@@ -43,12 +43,6 @@ def _shape(path, descriptors):
     if descriptors:
         shape += tuple((member.layout, member.metadata) for member in (*cls.fields, *cls.methods))
     return _digest(shape)
-
-
-def _resources(module, destination, field="test_resource_roots"):
-    for root in module.get(field, ()):
-        if Path(root).is_dir():
-            shutil.copytree(root, destination, dirs_exist_ok=True)
 
 
 class MavenTestPost:
@@ -256,12 +250,12 @@ class MavenTestPost:
                     # Plugins may refer to either build.directory/classes or
                     # outputDirectory. Keep both in the same private build.
                     main = build / Path(module["output_directory"]).relative_to(original)
-                    _resources(module, main, "resource_roots")
+                    copy_resources(module, main, "resource_roots")
                     if classes.is_dir():
                         shutil.copytree(classes, main, dirs_exist_ok=True)
                     classes = main
                 if self.test_outputs or name in self.merge or "archive" in self.kinds:
-                    _resources(module, staged)
+                    copy_resources(module, staged)
                 if not self.main_only and test_classes.is_dir():
                     shutil.copytree(test_classes, staged, dirs_exist_ok=True)
                 test_classes = staged
@@ -314,7 +308,7 @@ class MavenTestPost:
                 shutil.rmtree(resources)
             resources.mkdir(parents=True)
             if name in self.merge:
-                _resources(module, resources)
+                copy_resources(module, resources)
         tests = Path(module["test_output_directory"])
         for output in map(Path, module["post_test_outputs"]):
             staged = build / output.relative_to(module["build_directory"])

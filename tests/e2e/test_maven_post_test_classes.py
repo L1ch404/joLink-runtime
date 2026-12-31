@@ -193,7 +193,7 @@ public class PipelineTest {
                     async def check(changed):
                         result = await call_workflow(session, "tests", args)
                         assert result.get("passed") and result["tests"] == 1, result
-                        assert result.get("environment", {}).get("backend") == ("maven_native" if native else None)
+                        assert result.get("environment", {}).get("backend") == ("maven_native" if native else "jdt"), result
                         assert ("post_test" in result.get("timing_ms", {})) == (changed and not native), result
                         if not changed:
                             assert result["compiled"] == 0

@@ -16,7 +16,7 @@ from .jdt_compile_session import (
     discover_target_system_entries,
     lombok_worker_jvm_arguments,
 )
-from .jdt_modules import ModuleCompileSession, compilation_modules, module_name
+from .jdt_modules import ModuleCompileSession, compilation_modules, main_projects, module_name
 from .jdt_workspace_store import same_main
 from .gradle_native_session import GradleNativeSession
 from .native_compile_session import NativeCompileSession
@@ -102,10 +102,22 @@ def test_compilation_configuration(world):
     native = _native_configuration(world)
     if native:
         return native
+    modules = world.modules
+    roots = world.main_source_roots
+    if len(modules) > 1 and getattr(world, "build_system", None) == "maven":
+        # A reactor dependency reachable only through test scope belongs to
+        # the detachable test graph, not the application's compiler identity.
+        main = main_projects([
+            dict(m, name=m["module_root"], classpath=(*m["classpath"], *m.get("runtime_classpath", ())))
+            for m in modules
+        ], str(world.module_root))
+        if len(main) < len(modules) and all(m["module_root"] in main or not m.get("test_compiler") for m in modules):
+            modules = tuple(m if m["module_root"] in main else dict(m, test_only=True) for m in modules)
+            roots = tuple(Path(p) for m in modules if not m.get("test_only") for p in m["source_roots"])
     return capture_compilation_configuration(
-        target_java_home=world.target_java_home, modules=world.modules,
+        target_java_home=world.target_java_home, modules=modules,
         target_module=world.module_root, split_tests=True,
-        source_roots=world.main_source_roots, classpath_entries=world.main_dependencies,
+        source_roots=roots, classpath_entries=world.main_dependencies,
         test_source_roots=world.test_source_roots, test_classpath_entries=world.test_dependencies,
         source_encoding=world.source_encoding, source_level=world.source_level,
         target_level=getattr(world, "target_level", None) or world.source_level,
@@ -166,7 +178,7 @@ def capture_compilation_configuration(*, target_java_home, modules=(), target_mo
     main = dict.fromkeys((
         *options["classpath_entries"], *options["processor_entries"],
         *map(str, lombok_entries), *(agent.partition("=")[0] for agent in extra_agents),
-        *(p for scope in options.get("modules", {}).values()
+        *(p for scope in options.get("modules", {}).values() if not scope.get("test_only")
           for key in ("classpath", "processor_entries", "lombok_entries") for p in scope.get(key, ())),
     ))
     extra = dict.fromkeys((

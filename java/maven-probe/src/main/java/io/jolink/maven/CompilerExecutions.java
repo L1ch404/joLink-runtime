@@ -99,7 +99,8 @@ final class CompilerExecutions {
         MavenProject previous = session.getCurrentProject();
         try {
             session.setCurrentProject(project);
-            List<Object> tasks = Collections.singletonList(new LifecycleTask("test-compile"));
+            boolean tests = Boolean.parseBoolean(project.getProperties().getProperty("jolink.probe.testSourcesRequired", "true"));
+            List<Object> tasks = Collections.singletonList(new LifecycleTask(tests ? "test-compile" : "compile"));
             ToolchainManager toolchains = session.getContainer().lookup(ToolchainManager.class);
             for (MojoExecution execution : plans.calculateExecutionPlan(session, project, tasks, false).getMojoExecutions()) {
                 if ("org.apache.maven.plugins".equals(execution.getGroupId())
@@ -118,7 +119,7 @@ final class CompilerExecutions {
                 if (!"org.apache.maven.plugins".equals(execution.getGroupId())
                         || !"maven-compiler-plugin".equals(execution.getArtifactId())) continue;
                 String goal = execution.getGoal();
-                if (!"compile".equals(goal) && !"testCompile".equals(goal)) continue;
+                if (!"compile".equals(goal) && !(tests && "testCompile".equals(goal))) continue;
                 // The native plan excludes phase=none and inactive executions.
                 // Maven also owns plugin/execution configuration inheritance.
                 Xpp3Dom selected = project.getGoalConfiguration(execution.getGroupId(),

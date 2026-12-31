@@ -115,12 +115,23 @@ final class ReactorArtifacts {
     }
 
     void execute(MavenProject project, Log log) throws Exception {
+        execute(project, log, null);
+    }
+
+    void execute(MavenProject project, Log log, java.nio.file.Path testInput) throws Exception {
         MavenProject previous = session.getCurrentProject();
         File pom = project.getFile();
         Set<String> inputs = new LinkedHashSet<>(), products = new LinkedHashSet<>();
         try {
             session.setCurrentProject(project);
             for (MojoExecution e : stages(project)) {
+                if (testInput != null && !"process-classes".equals(e.getLifecyclePhase())) {
+                    // The producer compiles tests before prepare-package/package can
+                    // relocate, filter or replace the main artifact for consumers.
+                    java.nio.file.Path main = new File(project.getBuild().getOutputDirectory()).toPath();
+                    if (java.nio.file.Files.isDirectory(main)) ReactorArtifactCache.overlay(main, testInput);
+                    testInput = null;
+                }
                 log.info("joLink reactor artifact: " + e.getGroupId()+":"+e.getArtifactId()+":"+e.getGoal()+"@"+e.getExecutionId());
                 // On a cache miss the old JAR may already have been transformed.
                 // Recreate the input before reapplying package-stage transformations.

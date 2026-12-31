@@ -21,7 +21,35 @@ from .processor_path import jdt_processor_paths, processor_path, processor_setti
 from .module_configuration import module_configuration, unrepresented_patches
 from .maven_compiler_policy import native_compiler_required
 from .compile_tasks import compiler_task
+from .gradle_module_world import LANGUAGE_SUFFIXES, mixed_sources_present
 from .toolchain import JavaToolchainCandidate
+
+
+def main_worker_heap(modules):
+    minimum = max((m.get("worker_min_heap_mb", 0) for m in modules), default=0)
+    maximum = max((m.get("worker_max_heap_mb", 0) for m in modules), default=0)
+    if minimum > maximum:
+        raise MavenProbeError("FAST_TEST_COMPILER_ARGUMENT_UNSUPPORTED", "Compiler JVM Xms exceeds Xmx.",
+                              context={"argument_categories": ["compiler_process_memory"]})
+    return minimum, maximum
+
+
+def _bind_test_compilers(module, inputs, dormant):
+    kinds = module["post_test_kinds"]
+    language = "before-language-compiler"
+    if language in kinds:
+        candidates = {path: LANGUAGE_SUFFIXES[1:] for path in inputs}
+        if not mixed_sources_present(candidates):
+            # Watch the roots for the first source, not every Java edit.
+            dormant.update(candidates)
+            module["post_test_executions"] = [e for e, k in zip(module["post_test_executions"], kinds)
+                                               if k != language]
+            module["post_test_kinds"] = kinds = [k for k in kinds if k != language]
+    if language in kinds or "before-test-compiler" in kinds:
+        # Java tests may reference these classes. Keep Maven execution order.
+        module["native_test_compile"] = True
+        module["test_compiler_inputs"] = inputs
+        module["post_test_inputs"] = list(dict.fromkeys((*module["post_test_inputs"], *inputs)))
 
 
 def compiler_environment(maven, scope, snapshot, build_jdk, *, test=False):
@@ -187,6 +215,7 @@ def load_module_worlds(
     local_outputs.update(s["producedArtifact"] for s in snapshots
                          if s.get("producedArtifact") and not s.get("sharedArtifact"))
     modules = []
+    dormant = {}
     for snapshot in snapshots:
         project = snapshot["project"]
         directory = Path(project["baseDirectory"])
@@ -301,7 +330,11 @@ def load_module_worlds(
                 "preparation_named_outputs": list(dict.fromkeys((*snapshot.get("preparationNamedOutputs", []),
                                                                   *snapshot.get("artifactProducts", [])))),
                 "preparation_roots": snapshot.get("preparationRoots", []),
-                "preparation_resource_sets": snapshot.get("preparationResourceSets", []),
+                "preparation_resource_sets": [
+                    *snapshot.get("preparationResourceSets", []),
+                    *({"directory": root, "java_headers": maven._source_encoding(main_scope) or "utf-8"}
+                      for root in snapshot.get("compilerJavaHeaders", ())),
+                ],
                 "preparation_executions": snapshot.get("preparationExecutions", []),
                 "post_test_executions": snapshot.get("postTestExecutions", []),
                 "post_test_inputs": snapshot.get("postTestInputs", []),
@@ -332,6 +365,7 @@ def load_module_worlds(
         if main_patterns:
             modules[-1]["source_patterns"] = main_patterns
         if include_tests:
+            _bind_test_compilers(modules[-1], snapshot.get("testCompilerInputs", []), dormant)
             scoped = probe_compiler_scope(root, snapshot, test=True)
             test_patterns = compiler_source_patterns(scoped, test=True)
             if test_patterns:
@@ -384,6 +418,8 @@ def load_module_worlds(
                 for field in ("classpath", "module_path"):
                     settings[field] = [mapped for p in settings[field] if (mapped := views.get(p, p))]
         _compiler_tasks(modules[-1], snapshot, root, build_jdk, local_outputs)
+    if dormant:
+        next(m for m in modules if Path(m["module_root"]) == target)["dormant_language_roots"] = dormant
     bind_plugin_inputs(output, modules, target)
     return _consume_prepared_artifacts(modules, target)
 

@@ -36,6 +36,43 @@ def _translate_unicode(text: str) -> str:
     return "".join(result)
 
 
+def java_headers(content: bytes, encoding: str) -> bytes:
+    """Hide ordinary method bodies from compilers that only read Java declarations.
+
+    Keep field initializers, annotations and nested types verbatim. For uncertain
+    syntax, fall back to watching the original bytes.
+    """
+    try:
+        text = content.decode(encoding)
+    except (LookupError, UnicodeError):
+        return content
+    if "\\u" in text:
+        return content
+    parts, header = [], []
+    start = depth = parentheses = 0
+    for match in _TOKEN.finditer(text):
+        token = match[0]
+        if token.isspace() or token.startswith(("//", "/*")):
+            continue
+        if depth:
+            depth += (token == "{") - (token == "}")
+            if not depth:
+                start = match.start()
+            continue
+        parentheses += (token == "(") - (token == ")")
+        if parentheses or token not in ("{", "}", ";"):
+            header.append(token)
+            continue
+        if (token == "{" and header[-1:] == [")"] and
+                not {"class", "interface", "record", "enum", "new", "="}.intersection(header)):
+            parts.append(text[start:match.end()])
+            depth = 1
+        header.clear()
+    if depth:
+        return content
+    return ("".join(parts) + text[start:]).encode("utf-8")
+
+
 def javadoc_declarations(content: bytes, encoding: str) -> list:
     """Keep Javadoc with its declaration and enclosing headers, not method bodies."""
     text = _translate_unicode(content.decode(encoding, errors="replace"))

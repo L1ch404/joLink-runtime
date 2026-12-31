@@ -55,7 +55,7 @@ public final class ExportReactorWorldMojo extends AbstractMojo {
             boolean nativeBuild = System.getProperty("jolink.probe.nativeCompile") != null;
             Set<MavenProject> compile = nativeBuild
                     ? NativeCompilation.usePreparedOutputs(session.getProjects(), output, postOnly) : Collections.emptySet();
-            if (!nativeBuild && "test".equals(scope) && testClasses == null && selected != null
+            if (!nativeBuild && mainClass == null && testClasses == null && selected != null
                     && "pom".equals(selected.getPackaging())) {
                 selected = SourceModuleSelection.select(session.getProjects(), selected, target,
                         "", true, null, output.toPath());
@@ -223,10 +223,10 @@ public final class ExportReactorWorldMojo extends AbstractMojo {
                     ReactorArtifactCache cache = cacheRoot != null
                             ? new ReactorArtifactCache(p, configuration, new File(cacheRoot).toPath(),
                                     compilers.main, production.stages(p), processorInputs.get(p)) : null;
-                    if (cache == null || !cache.reuse(getLog())) {
+                    if (cache == null || !cache.reuse(getLog(), tests)) {
                         NativeCompilation.execute(session, p, executionPlans, pluginManager, output, tests && cache == null, getLog(), true, null);
-                        production.execute(p, getLog());
-                        if (cache != null) cache.save(getLog());
+                        if (cache == null) production.execute(p, getLog());
+                        else cache.packageAndSave(production, getLog(), tests);
                     }
                     if (tests && cache != null) {
                         org.apache.maven.plugin.MojoExecution jar = production.testJar(p, requestedTestJars);

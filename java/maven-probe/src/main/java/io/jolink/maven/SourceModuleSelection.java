@@ -7,12 +7,45 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import org.apache.maven.model.Plugin;
+import org.apache.maven.model.PluginExecution;
 import org.apache.maven.plugin.MojoExecutionException;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.apache.maven.project.MavenProject;
 
 /** Locate a main class or selected tests in Maven's effective roots before resolving dependencies. */
 final class SourceModuleSelection {
+    static List<File> languageRoots(MavenProject project, boolean tests) {
+        List<File> roots = new ArrayList<>();
+        for (String language : Arrays.asList("kotlin", "scala", "groovy"))
+            roots.add(new File(project.getBasedir(), (tests ? "src/test/" : "src/main/") + language));
+        return roots;
+    }
+
+    // Before resolving dependencies only the effective POM is available.
+    private static void addSourceDirs(MavenProject project, boolean tests, List<File> roots) {
+        for (Plugin plugin : project.getBuildPlugins()) {
+            for (PluginExecution execution : plugin.getExecutions()) {
+                for (String goal : execution.getGoals()) {
+                    if (tests ? !SourcePreparation.testCompilerGoal(goal) : !"compile".equals(goal)) continue;
+                    Xpp3Dom config = project.getGoalConfiguration(plugin.getGroupId(), plugin.getArtifactId(),
+                            execution.getId(), goal);
+                    if (config == null) continue;
+                    for (Xpp3Dom child : config.getChildren()) {
+                        if (!child.getName().toLowerCase(java.util.Locale.ROOT).contains("sourcedir")) continue;
+                        for (Xpp3Dom dir : child.getChildCount() > 0 ? child.getChildren() : new Xpp3Dom[]{child}) {
+                            if (dir.getValue() == null) continue;
+                            File path = new File(dir.getValue());
+                            roots.add(path.isAbsolute() ? path : new File(project.getBasedir(), dir.getValue()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     static MavenProject select(List<MavenProject> projects, MavenProject requested, File directory,
             String selectors, boolean tests, String sourceFiles, Path output) throws IOException, MojoExecutionException {
         if (requested != null && !"pom".equals(requested.getPackaging())) return requested;
@@ -21,7 +54,7 @@ final class SourceModuleSelection {
             if (!"pom".equals(project.getPackaging())) modules.add(project);
         if (modules.size() == 1) return modules.get(0);
 
-        JavaSourceLookup lookup = new JavaSourceLookup(selectors, false);
+        JavaSourceLookup lookup = new JavaSourceLookup(selectors, true);
         List<MavenProject> matches = new ArrayList<>();
         for (boolean search : new boolean[]{false, true}) {
             for (MavenProject project : modules) {
@@ -30,6 +63,8 @@ final class SourceModuleSelection {
                     File source = new File(root);
                     roots.add(source.isAbsolute() ? source : new File(project.getBasedir(), root));
                 }
+                roots.addAll(languageRoots(project, tests));
+                addSourceDirs(project, tests, roots);
                 if (lookup.matches(roots, search,
                         () -> project.getProperties().getProperty("project.build.sourceEncoding"))) matches.add(project);
             }

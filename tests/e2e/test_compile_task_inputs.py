@@ -120,11 +120,7 @@ compileJava.options.compilerArgs.add('-XDenableSunApiLintControl')
     anyio.run(scenario)
 
 
-@pytest.mark.mcp_java_e2e
-@pytest.mark.parametrize("system", ["maven", "gradle"])
-def test_test_task_tree_does_not_dirty_main(tmp_path, system):
-    env = environment(tmp_path)
-    root, _, config, _, _ = project_fixture(tmp_path, system, False)
+def _native_test_task(config, system):
     if system == "maven":
         config.write_text(config.read_text().replace("3.13.0</version></plugin>", """3.13.0</version>
 <executions><execution><id>default-testCompile</id><configuration><testRelease>8</testRelease></configuration></execution>
@@ -138,6 +134,59 @@ def test_test_task_tree_does_not_dirty_main(tmp_path, system):
 compileTestJava.source(fileTree('additional') { include '**/Aux.java' })
 compileTestJava.options.compilerArgs.add('-XDenableSunApiLintControl')
 """)
+
+
+@pytest.mark.mcp_java_e2e
+@pytest.mark.parametrize("system", ["maven", "gradle"])
+def test_native_test_keeps_live_main_and_both_disk_baselines(tmp_path, system):
+    env = environment(tmp_path)
+    root, _, config, source, port = project_fixture(tmp_path, system, False)
+    _native_test_task(config, system)
+    aux = root / "additional/example/Aux.java"
+    aux.parent.mkdir(parents=True)
+    aux.write_text("package example; public class Aux {}")
+    test = root / "src/test/java/example/ReadyTest.java"
+    test.write_text(test.read_text().replace('System.getProperty("expected")', '"B"'))
+
+    def observed():
+        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}", timeout=5) as reply:
+            return reply.read()
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            for reopen in (False, True):
+                async with open_mcp_session(log, environment=env) as session:
+                    async def call(tool, **kw):
+                        return await call_workflow(session, tool, dict(project_path=str(root), **kw))
+
+                    try:
+                        start = await call("java_start_app", main_class="example.App", ready_port=port,
+                                           launch_options={"jdwp_port": reserve_local_port()})
+                        assert start["ok"] and observed() == (b"B" if reopen else b"A"), start
+                        if not reopen:
+                            source.write_text(source.read_text().replace("(char)s.read()", "(char)(s.read()+1)"))
+                        result = await call("java_run_tests", tests=["example.ReadyTest"])
+                        assert result.get("passed") and result["environment"]["backend"] == system + "_native", result
+                        if reopen:
+                            assert result.get("compiled") == 0, result
+                        assert observed() == (b"B" if reopen else b"A")
+                        update = await call("java_apply_changes")
+                        assert update["pid"] == start["pid"] and observed() == b"B", update
+                        main = await call("java_compile")
+                        assert main["environment"]["backend"] == "jdt" and main["compiled"] == 0, main
+                        restart = await call("java_restart_app")
+                        assert restart["pid"] != start["pid"] and observed() == b"B", restart
+                    finally:
+                        await call("java_stop_app")
+    anyio.run(scenario)
+
+
+@pytest.mark.mcp_java_e2e
+@pytest.mark.parametrize("system", ["maven", "gradle"])
+def test_test_task_tree_does_not_dirty_main(tmp_path, system):
+    env = environment(tmp_path)
+    root, _, config, _, _ = project_fixture(tmp_path, system, False)
+    _native_test_task(config, system)
     aux = root / "additional/example/Aux.java"
     aux.parent.mkdir(parents=True)
     args = {"project_path": str(root)}

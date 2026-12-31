@@ -88,3 +88,26 @@ def test_cancel_during_shared_compile_leaves_delta_for_next_publication(tmp_path
     with pytest.raises(LaunchCancelled):
         view.compile_update(session, None, check)
     assert not manager._operation_lock.locked()
+
+
+def test_native_test_slot_retains_one_modules_compiler_only(tmp_path):
+    from jolink_runtime.launch.native_compile_session import NativeCompileSession
+
+    closed = []
+    manager = FastTestManager()
+
+    def project(name, compiler):
+        return SimpleNamespace(module_root=tmp_path, build_system="maven", compiler=compiler,
+                               close=lambda: closed.append(name))
+
+    jdt = manager._project = project("main", object())
+    manager._select_compiler("maven", tmp_path, native=True)
+    assert manager._project is None and not closed
+    native = manager._project = project("test", object.__new__(NativeCompileSession))
+    manager._select_compiler("maven", tmp_path, native=False)
+    assert manager._project is jdt
+    manager._select_compiler("maven", tmp_path, native=True)
+    assert manager._project is native and not closed
+    manager._select_compiler("maven", tmp_path / "other", native=True)
+    manager.close()
+    assert sorted(closed) == ["main", "test"]

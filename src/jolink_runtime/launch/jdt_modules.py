@@ -30,7 +30,7 @@ def module_name(directory: str | Path, source_set: str = "") -> str:
 def compilation_modules(modules):
     """Only compiler arguments; this result is passed to ModuleCompileSession."""
     fields = {
-        "module_root", "source_set", "source_roots", "test_source_roots", "source_patterns", "test_source_patterns",
+        "module_root", "source_set", "source_roots", "test_source_roots", "source_patterns", "test_source_patterns", "test_only",
         "output_directory", "test_output_directory", "classpath", "test_classpath",
         "source_encoding", "source_level", "target_level", "release_level", "target_java_home", "method_parameters",
         "processor_entries", "processor_names", "processor_options", "lombok_entries", "test_compiler",
@@ -133,7 +133,8 @@ class ModuleCompileSession(PersistentJdtCompileSession):
             self.projects.append(
                 {
                     **module,
-                    "name": name,
+                    "name": name + "_test" if module.get("test_only") else name,
+                    **({"scope": "test"} if module.get("test_only") else {}),
                     "test_source_roots": []
                     if split_tests
                     else module.get("test_source_roots", ()),

@@ -45,6 +45,7 @@ class NativeCompileSession:
         self.test_source_roots = tuple(Path(p) for p in target["test_source_roots"])
         self.resources = tuple(dict.fromkeys(Path(p) for m in modules for p in m["native_compile"]["resource_inputs"]))
         outputs = dict.fromkeys(p for m in modules for p in m["native_compile"]["outputs"])
+        self.staged_outputs = {}
         self.archives = {Path(p) for m in modules for p in m["native_compile"].get("archives", ())}
         self._outputs = {Path(p): self.root / "workspace" / str(i) for i, p in enumerate(outputs)}
         # Track original inputs, not the class/resource/intermediate directories
@@ -273,6 +274,7 @@ class NativeCompileSession:
         for original, private in self._outputs.items():
             private.mkdir(parents=True, exist_ok=True)
             archive = original in self.archives
+            original = self.staged_outputs.get(original, original)
             for path in ((original,) if archive else original.rglob("*")):
                 if not path.is_file():
                     continue

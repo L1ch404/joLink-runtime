@@ -25,9 +25,11 @@ final class ResourcePreparation implements AutoCloseable {
     static final String MAIN = "jolink.resources.main";
     static final String TEST = "jolink.resources.test";
     static final String INPUTS = "jolink.resources.inputs";
+    static final String BINARIES = "jolink.precompiled";
     private final Map<Path, Output> outputs = new LinkedHashMap<>();
     private final Map<Path, Map<Path, FileTime>> observed = new LinkedHashMap<>();
     private final List<Resource> resourceSets = new ArrayList<>();
+    private final List<Path> compilerScratch = new ArrayList<>();
     private String consumer = "";
     void addSelection(Resource selection) { resourceSets.add(selection); }
     void separateConsumerOutputs() {
@@ -70,6 +72,58 @@ final class ResourcePreparation implements AutoCloseable {
         } finally {
             execution.setConfiguration(original);
         }
+    }
+
+    private static Path compilerPath(Xpp3Dom child, PluginParameterExpressionEvaluator evaluator) throws Exception {
+        Object value = MojoParameters.value(child, evaluator);
+        if (!(value instanceof File || value instanceof String)) return null;
+        String text = value.toString();
+        if (text.isEmpty() || text.contains("*") || text.contains("?")) return null;
+        return evaluator.alignToBaseDirectory(new File(text)).getCanonicalFile().toPath();
+    }
+
+    // A compiler's incremental ledger must describe the selected output tree.
+    static void redirectCompilerCache(Xpp3Dom config, PluginParameterExpressionEvaluator evaluator,
+            MavenProject project, Path scratch) throws Exception {
+        if (config == null) return;
+        Path build = new File(project.getBuild().getDirectory()).getCanonicalFile().toPath();
+        for (Xpp3Dom child : config.getChildren()) {
+            if (!child.getName().toLowerCase(Locale.ROOT).contains("cache")) continue;
+            Path path = compilerPath(child, evaluator);
+            if (path != null && !path.equals(build) && path.startsWith(build))
+                child.setValue(scratch.resolve(build.relativize(path)).toString());
+        }
+    }
+
+    // A preceding compiler can share CLASS_OUTPUT with javac. Give it an empty
+    // destination, so the classpath never picks up a previous javac invocation.
+    boolean compile(MavenSession session, MavenProject project, MojoExecution execution,
+                    BuildPluginManager plugins) throws Exception {
+        Xpp3Dom original = execution.getConfiguration();
+        if (original == null) return false;
+        Xpp3Dom configured = new Xpp3Dom(original);
+        Path owner = new File(project.getBuild().getOutputDirectory()).getCanonicalFile().toPath();
+        PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, execution);
+        Output prepared = null;
+        for (Xpp3Dom child : configured.getChildren()) {
+            if (!child.getName().toLowerCase(Locale.ROOT).contains("output")) continue;
+            if (!owner.equals(compilerPath(child, evaluator))) continue;
+            prepared = output(owner, project);
+            child.setValue(prepared.staging.toString());
+        }
+        if (prepared == null) return false;
+        Path scratch = Files.createTempDirectory(prepared.directory.getParent(), "compiler-");
+        compilerScratch.add(scratch);
+        redirectCompilerCache(configured, evaluator, project, scratch);
+        try {
+            execution.setConfiguration(configured);
+            plugins.executeMojo(session, execution);
+            prepared.compiled = true;
+            prepared.publish(false);
+        } finally {
+            execution.setConfiguration(original);
+        }
+        return true;
     }
 
     private Output output(Path owner, MavenProject project) throws Exception {
@@ -136,8 +190,14 @@ final class ResourcePreparation implements AutoCloseable {
         }
         for (Output output : outputs.values()) {
             output.publish(true);
+            if (output.compiled) project.setContextValue(BINARIES, output.directory.toString());
             inputs.add(output.directory.toString());
-            for (Path file : files(output.directory)) inputs.add(output.nativeDirectory.resolve(file).toString());
+            for (Path file : files(output.directory)) {
+                // Native tests rewrite the shared Maven output. The staged
+                // binaries above, not those copies, are our compiler inputs.
+                if (output.compiled && file.toString().endsWith(".class")) continue;
+                inputs.add(output.nativeDirectory.resolve(file).toString());
+            }
         }
         project.setContextValue(MAIN, directories(project.getBuild().getOutputDirectory()));
         project.setContextValue(TEST, directories(project.getBuild().getTestOutputDirectory()));
@@ -209,15 +269,19 @@ final class ResourcePreparation implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
-        for (Output output : outputs.values()) {
-            try (Stream<Path> paths = Files.walk(output.staging)) {
+        List<Path> temporary = new ArrayList<>(compilerScratch);
+        for (Output output : outputs.values()) temporary.add(output.staging);
+        for (Path root : temporary) {
+            try (Stream<Path> paths = Files.walk(root)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList())) Files.delete(path);
             }
         }
     }
 
     private static final class Output {
-        final Path nativeDirectory, directory, ownership, staging;
+        final Path nativeDirectory, ownership, staging;
+        Path directory;
+        boolean compiled;
         final Set<Path> previous;
         Output(Path destination, Path directory) throws Exception {
             this.nativeDirectory = destination;
@@ -233,8 +297,24 @@ final class ResourcePreparation implements AutoCloseable {
         }
         void publish(boolean removeObsolete) throws Exception {
             Set<Path> current = files(staging);
+            if (compiled && removeObsolete) {
+                // A running JVM may load a class for the first time after Fast Test
+                // refreshes this same module. Never change its classpath in place.
+                MessageDigest hash = MessageDigest.getInstance("SHA-256");
+                byte[] buffer = new byte[8192];
+                for (Path file : new TreeSet<>(current)) {
+                    Path path = staging.resolve(file);
+                    hash.update((file + "\0" + Files.size(path) + "\0").getBytes(StandardCharsets.UTF_8));
+                    try (InputStream in = Files.newInputStream(path)) {
+                        for (int n; (n = in.read(buffer)) >= 0;) hash.update(buffer, 0, n);
+                    }
+                }
+                directory = directory.resolveSibling(directory.getFileName() + "-classes")
+                        .resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(hash.digest()));
+                Files.createDirectories(directory);
+            }
             for (Path relative : current) {
-                copyChanged(staging.resolve(relative), directory.resolve(relative));
+                if (!compiled || removeObsolete) copyChanged(staging.resolve(relative), directory.resolve(relative));
                 copyChanged(staging.resolve(relative), nativeDirectory.resolve(relative));
             }
             if (removeObsolete) {

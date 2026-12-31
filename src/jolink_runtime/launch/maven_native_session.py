@@ -20,6 +20,12 @@ from .jdt_modules import compilation_modules
 from .compile_tasks import task_selects
 
 
+def copy_resources(module, destination, field="test_resource_roots"):
+    for root in module.get(field, ()):
+        if Path(root).is_dir():
+            shutil.copytree(root, destination, dirs_exist_ok=True)
+
+
 def _deletion_refresh(modules, previous, current, config_roots=()):
     removed = [Path(p) for p in previous.keys() - current.keys() if p.endswith(".java")]
     scopes = {}
@@ -323,8 +329,18 @@ class MavenNativeSession(NativeCompileSession):
         self.rewrite_marker = probe.output_directory / "source-rewrite.txt"
         manifest = ET.Element("modules")
         refresh = _deletion_refresh(self.modules, self.stamps, inputs, self._config_roots_changed)
+        self.staged_outputs.clear()
         for m in self.modules:
             module = ET.SubElement(manifest, "module", root=m["module_root"])
+            if not self.main_only and m.get("test_compiler_inputs"):
+                # Other compilers can leave removed classes behind. Let the
+                # whole ordered test pipeline share a fresh test output.
+                output = Path(m["test_output_directory"])
+                staged = directory / self._outputs[output].name
+                staged.mkdir()
+                copy_resources(m, staged)
+                self.staged_outputs[output] = staged
+                module.set("testClasses", str(staged))
             for goal, output in (("compile", m["output_directory"]), ("testCompile", m["test_output_directory"])):
                 if output in refresh:
                     owner, has_sources = refresh[output]

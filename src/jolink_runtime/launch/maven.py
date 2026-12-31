@@ -125,7 +125,7 @@ class MavenBuildSystemAdapter:
     def detect(self, project_path: Path) -> bool:
         return (project_path / "pom.xml").is_file()
 
-    def resolve_workspace(self, project_path: Path) -> MavenWorkspace:
+    def resolve_workspace(self, project_path: Path, *, for_probe: bool = False) -> MavenWorkspace:
         try:
             root = project_path.expanduser().resolve(strict=True)
         except OSError as error:
@@ -159,6 +159,7 @@ class MavenBuildSystemAdapter:
             pom_file=root_pom,
             modules=modules,
             visited=visited,
+            for_probe=for_probe,
         )
         return MavenWorkspace(
             project_root=root,
@@ -741,6 +742,8 @@ class MavenBuildSystemAdapter:
             values.append("--enable-preview")
         arguments = configuration.find("./{*}compilerArgs")
         if arguments is not None:
+            if not len(arguments) and (arguments.text or "").strip():
+                values.extend(value.strip() for value in arguments.text.split(",") if value.strip())
             values.extend(
                 (item.text or "").strip()
                 for item in arguments
@@ -1151,6 +1154,7 @@ class MavenBuildSystemAdapter:
         pom_file: Path,
         modules: list[MavenModule],
         visited: set[Path],
+        for_probe: bool,
     ) -> None:
         try:
             resolved_pom = pom_file.resolve(strict=True)
@@ -1192,21 +1196,20 @@ class MavenBuildSystemAdapter:
             self._child_text(xml_root, "groupId")
             or self._nested_text(xml_root, "parent", "groupId")
         )
-        if (
-            not group_id
-            or "${" in group_id
-            or not _SAFE_COORDINATE.fullmatch(group_id)
-        ):
+        # Probe selects by directory and Maven resolves coordinates. Legacy
+        # command construction still requires literal path-safe coordinates.
+        def coordinate(value):
+            if for_probe:
+                value = re.sub(r"\$\{[\w.-]+\}", "x", value)
+            return _SAFE_COORDINATE.fullmatch(value)
+
+        if not coordinate(group_id):
             raise MavenResolutionError(
                 LaunchErrorCode.UNSUPPORTED_BUILD_MODEL,
                 "A Maven module has no static safe groupId.",
                 retryable=False,
             )
-        if (
-            not artifact_id
-            or "${" in artifact_id
-            or not _SAFE_COORDINATE.fullmatch(artifact_id)
-        ):
+        if not coordinate(artifact_id):
             raise MavenResolutionError(
                 LaunchErrorCode.UNSUPPORTED_BUILD_MODEL,
                 "A Maven module is missing artifactId.",
@@ -1272,6 +1275,7 @@ class MavenBuildSystemAdapter:
                 pom_file=child_pom,
                 modules=modules,
                 visited=visited,
+                for_probe=for_probe,
             )
 
     @staticmethod

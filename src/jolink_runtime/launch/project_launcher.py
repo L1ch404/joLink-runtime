@@ -57,7 +57,7 @@ from .maven_cli import maven_offline
 from .maven_probe import MavenProbeError, ProductMavenProbe
 from .probe_configuration import ProbeConfiguration, ProbeConfigurationChanged
 from .configuration_inputs import module_preparation_fields
-from .maven_module_world import load_module_worlds, skipped_preparation_steps, preparation_warnings
+from .maven_module_world import main_worker_heap, load_module_worlds, skipped_preparation_steps, preparation_warnings
 from .maven_reactor import maven_build_root
 from .project_launch_cache import (
     ProjectLaunchCache,
@@ -466,6 +466,7 @@ class ProjectLaunchPipeline:
             model = prepare_maven_upstreams(model, build_jdk.home, snapshot, prepared.version, context.run_operation)
             snapshot = consumer_snapshot(model, snapshot)
             modules = maven_modules(model)
+            worker_min, worker_max = main_worker_heap(modules)
             target = next(m for m in modules if Path(m["module_root"]) == selected)
         except MavenResolutionError as error:
             raise self._maven_failure(error) from error
@@ -508,8 +509,8 @@ class ProjectLaunchPipeline:
             configuration_environment_names=(),
             javac_executable=Path(target.get("compiler_java_home") or build_jdk.home) / "bin" / build_jdk.javac_executable.name,
             method_parameters=target["method_parameters"],
-            worker_min_heap_mb=max(m["worker_min_heap_mb"] for m in modules),
-            worker_max_heap_mb=max(m["worker_max_heap_mb"] for m in modules),
+            worker_min_heap_mb=worker_min,
+            worker_max_heap_mb=worker_max,
             skipped_compiler_checks=skipped_compiler_checks(modules),
             skipped_build_steps=skipped_preparation_steps(modules),
             backend_selection=backend_selection(model, target),
@@ -596,7 +597,7 @@ class ProjectLaunchPipeline:
         project_root: Path,
         intent: Any,
     ) -> tuple[Any, Any, tuple[str, ...]]:
-        workspace = self._maven.resolve_workspace(project_root)
+        workspace = self._maven.resolve_workspace(project_root, for_probe=True)
         if len(workspace.modules) > 1:
             # A conventional path alone can belong to a different Java package.
             # Keep a named module, otherwise let Maven select from effective roots.
@@ -646,7 +647,7 @@ class ProjectLaunchPipeline:
                     "candidate_count": len(candidates),
                 },
             )
-        standalone = self._maven.resolve_workspace(candidates[0])
+        standalone = self._maven.resolve_workspace(candidates[0], for_probe=True)
         module = self._maven.select_module(standalone, intent)
         return (
             standalone,

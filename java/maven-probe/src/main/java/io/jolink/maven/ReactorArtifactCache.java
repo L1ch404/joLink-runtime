@@ -111,16 +111,28 @@ final class ReactorArtifactCache {
         return hex(digest.digest());
     }
 
-    boolean reuse(Log log) throws Exception {
+    boolean reuse(Log log, boolean tests) throws Exception {
         if (!key().equals(state.getProperty("inputs"))) return false;
         Path jar = root.resolve(state.getProperty("jar"));
         if (!Files.isRegularFile(jar)) return false;
+        if (tests && !Files.isDirectory(jar.resolveSibling("test-input"))) return false;
         bind(jar);
         log.info("joLink reused reactor artifact: " + project.getId());
         return true;
     }
 
-    void save(Log log) throws Exception {
+    void packageAndSave(ReactorArtifacts producer, Log log, boolean tests) throws Exception {
+        if (tests) Files.createDirectories(root);
+        Path input = tests ? Files.createTempDirectory(root, "test-input-") : null;
+        try {
+            producer.execute(project, log, input);
+            save(log, input);
+        } finally {
+            if (input != null && Files.exists(input)) deleteTree(input);
+        }
+    }
+
+    private void save(Log log, Path input) throws Exception {
         File produced = ReactorArtifacts.file(project);
         Path output = new File(project.getBuild().getOutputDirectory()).getCanonicalFile().toPath();
         inputs.clear();
@@ -130,6 +142,8 @@ final class ReactorArtifactCache {
         String inputKey = key();
         Path jar = root.resolve(inputKey).resolve(produced.getName());
         Files.createDirectories(jar.getParent());
+        if (input != null && !Files.exists(jar.resolveSibling("test-input")))
+            Files.move(input, jar.resolveSibling("test-input"), StandardCopyOption.ATOMIC_MOVE);
         if (!Files.isRegularFile(jar)) {
             Path temp = Files.createTempFile(jar.getParent(), "package-", ".tmp");
             try {
@@ -165,6 +179,7 @@ final class ReactorArtifactCache {
         for (String source : project.getTestCompileSourceRoots()) tree(Paths.get(source), true);
         for (String resources : paths(ResourcePreparation.TEST)) tree(Paths.get(resources), false);
         for (String input : paths(SourcePreparation.POST_INPUTS)) tree(Paths.get(input), false);
+        for (String input : paths(SourcePreparation.TEST_COMPILER_INPUTS)) tree(Paths.get(input), false);
         for (org.apache.maven.artifact.Artifact dep : project.getArtifacts())
             if ("test".equals(dep.getScope())) dependency(dep);
         Path revision = root.resolve("test-" + hex(digest.digest()));
@@ -188,10 +203,7 @@ final class ReactorArtifactCache {
                     }
                 }
             } finally {
-                try (Stream<Path> paths = Files.walk(temp)) {
-                    for (Path p : (Iterable<Path>) paths.sorted(Comparator.reverseOrder())::iterator)
-                        Files.delete(p);
-                }
+                deleteTree(temp);
             }
         } else log.info("joLink reused reactor test output: " + project.getId());
         project.setContextValue(ReactorArtifacts.TESTS, tests.toFile());
@@ -199,10 +211,18 @@ final class ReactorArtifactCache {
         if (archive != null) project.setContextValue(ReactorArtifacts.TEST_JAR, revision.resolve(archive).toFile());
         inputs.addAll(dependencies);
         inputs.addAll(paths(SourcePreparation.POST_INPUTS));
+        inputs.addAll(paths(SourcePreparation.TEST_COMPILER_INPUTS));
         project.setContextValue(ReactorArtifacts.INPUTS, new ArrayList<>(inputs));
     }
 
-    private static void overlay(Path from, Path to) throws IOException {
+    private static void deleteTree(Path directory) throws IOException {
+        try (Stream<Path> paths = Files.walk(directory)) {
+            for (Path p : (Iterable<Path>) paths.sorted(Comparator.reverseOrder())::iterator)
+                Files.delete(p);
+        }
+    }
+
+    static void overlay(Path from, Path to) throws IOException {
         try (Stream<Path> paths = Files.walk(from)) {
             for (Path p : (Iterable<Path>) paths.filter(Files::isRegularFile)::iterator) {
                 Path dest = to.resolve(from.relativize(p));
@@ -230,7 +250,8 @@ final class ReactorArtifactCache {
         Path build = temp.resolve("build");
         Path main = build.resolve("classes"), tests = build.resolve("test-classes");
         // The main cache can survive a clean of the producer's target/.
-        extract(jar, main);
+        Files.createDirectories(main);
+        overlay(jar.resolveSibling("test-input"), main);
         Files.createDirectories(tests);
         for (String resources : paths(ResourcePreparation.TEST)) overlay(Paths.get(resources), tests);
         try {

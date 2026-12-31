@@ -187,7 +187,7 @@ def main_identity(identity):
     main = {k: v for k, v in options.items() if not k.startswith("test_")
             and k not in ("modules", "classpath_entries")}
     main["modules"] = {name: {k: v for k, v in m.items() if not k.startswith("test_")}
-                       for name, m in modules.items()}
+                       for name, m in modules.items() if not m.get("test_only")}
     return {**{k: v for k, v in identity.items() if k not in ("options", "test_binary_inputs")},
             "options": main}
 

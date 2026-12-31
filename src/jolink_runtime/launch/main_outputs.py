@@ -100,9 +100,15 @@ class MainOutputs:
         self._modules = {str(Path(m["output_directory"])): module_name(m["module_root"], m.get("source_set", ""))
                          for m in plan.modules}
 
+    def _owner(self):
+        project = self.manager._project
+        if project is not None and project.compiler is self.producer:
+            return project
+        return self.manager._alternate
+
     @property
     def ready(self):
-        project = self.manager._project
+        project = self._owner()
         return project is not None and project.compiler is self.producer and self.producer.ready
 
     @property
@@ -170,7 +176,7 @@ class MainOutputs:
             if sources is None:
                 sources = self.producer.workspace_source_changes()
             check()
-            result = compile_project_changes(self.manager._project, sources)
+            result = compile_project_changes(self._owner(), sources)
             check()
             return sources, self.publish(result)
 

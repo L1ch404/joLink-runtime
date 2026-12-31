@@ -52,6 +52,10 @@ final class NativeCompilation {
                 continue;
             }
             compile.add(project);
+            if (!postOnly && item.hasAttribute("testClasses")) {
+                project.setContextValue("jolink.original.tests", project.getBuild().getTestOutputDirectory());
+                project.getBuild().setTestOutputDirectory(item.getAttribute("testClasses"));
+            }
             if (!postOnly) continue;
             project.setContextValue("jolink.original.build", project.getBuild().getDirectory());
             project.getBuild().setOutputDirectory(item.getAttribute("classes"));
@@ -108,6 +112,14 @@ final class NativeCompilation {
                     plans.setupMojoExecution(session, project, e);
                     if (postOnly || testOnly) PostTestExecution.redirect(e.getConfiguration(),
                             (String) project.getContextValue("jolink.original.build"), project.getBuild().getDirectory());
+                    String originalTests = (String) project.getContextValue("jolink.original.tests");
+                    if (originalTests != null) {
+                        String staged = project.getBuild().getTestOutputDirectory();
+                        PostTestExecution.redirect(e.getConfiguration(), originalTests, staged);
+                        if (SourcePreparation.testCompilerGoal(e.getGoal()))
+                            ResourcePreparation.redirectCompilerCache(e.getConfiguration(),
+                                    new PluginParameterExpressionEvaluator(session, e), project, new File(staged + "-cache").toPath());
+                    }
                     if (compiler && tests) ReactorTestPatches.redirect(session, project, e.getConfiguration());
                     RequestedTests.configure(project, e, e.getConfiguration());
                     if (!e.getForkedExecutions().isEmpty()) throw new MojoExecutionException("Native compilation cannot replay a fork: " + identity);
