@@ -19,6 +19,9 @@ class GradleNativeSession(NativeCompileSession):
         self.modules = modules
         self.output_report = self.root / "gradle-init" / "native-outputs.jsonl"
         self.deferred = list(dict.fromkeys(t for m in modules for t in m["native_compile"].get("deferredInputTasks", ())))
+        plans = [m["native_compile"] for m in modules]
+        self.production_tasks = tuple(dict.fromkeys(t for p in plans for t in p.get("main_tasks", ()))) or self.tasks
+        self.production_deferred = {t for p in plans for t in p.get("main_deferred", ())}
         self.fixed_inputs = len(self.producer_inputs)
         self._read_deferred_inputs()
         self._scopes = {}
@@ -62,9 +65,9 @@ class GradleNativeSession(NativeCompileSession):
 
     def _read_deferred_inputs(self, *, required=False):
         del self.producer_inputs[self.fixed_inputs:]
-        for i in range(len(self.deferred)):
+        for i, task in enumerate(self.deferred):
             path = self.root / "gradle-init" / f"producer-{i}.json"
-            if required or path.is_file():
+            if (required and (not self.main_only or task in self.production_deferred)) or path.is_file():
                 facts = json.loads(path.read_text(encoding="utf-8"))
                 self.producer_inputs.extend(self._producer_specs(facts))
 
@@ -88,7 +91,7 @@ class GradleNativeSession(NativeCompileSession):
         self.output_report.unlink(missing_ok=True)
         if self.resources or self.producer_inputs or self.deferred:
             properties.append("-Djolink.gradle.recordOutputs=true")
-        tasks = (self.main_task,) if self.main_only else self.tasks
+        tasks = self.production_tasks if self.main_only else self.tasks
         prepared, command = gradle_task_command(self.root, self.directory,
             "test" if self.test_source_roots and not self.main_only else "runtime", tasks, properties)
         self.progress = GradleProgress(prepared)

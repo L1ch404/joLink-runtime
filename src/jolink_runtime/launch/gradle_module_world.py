@@ -296,6 +296,33 @@ def _projects(modules, native):
                        "main": source, "compileJava": source["compileTask"]}
 
 
+def _native_tasks(sources, build):
+    tasks = [task for s in sources for task in (s["classesTask"], *s.get("extraOutputTasks", ()))]
+    tasks.extend(s["archiveTask"] for s in sources if "archiveTask" in s)
+    return list(dict.fromkeys(build + task for task in tasks))
+
+
+def _main_producers(model, owners):
+    """A leaf's classes task need not run the classes tasks of its dependencies."""
+    by_output = {p: (a["projectDirectory"], a.get("sourceSet", "main"))
+                 for p, a in model.get("projectArtifacts", {}).items()}
+    for key, (source, task) in owners.items():
+        for path in (*source["classesDirectories"], task["destinationDirectory"]):
+            by_output.setdefault(path, key)
+    pending = [(model["projectDirectory"], model["main"].get("name", "main"))]
+    seen = set()
+    while pending:
+        key = pending.pop()
+        if key in seen or key not in owners:
+            continue
+        seen.add(key)
+        source, task = owners[key]
+        for path in (*task["classpath"], *task.get("annotationProcessorPath", ()), *source.get("runtimeClasspath", ())):
+            if path in by_output:
+                pending.append(by_output[path])
+    return seen
+
+
 def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict, tuple[Path, ...]]:
     prepared = model.get("preparedUpstreams") if model.get("verifiedBackend") != "gradle_native" else None
     upstream = prepared["paths"] if prepared else {}
@@ -391,6 +418,7 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
                 paths.append(raw)
         return list(dict.fromkeys(paths))
 
+    production = _main_producers(model, owners) if native else set()
     modules = []
     for item in _projects(facts.values(), native):
         main = item["main"]
@@ -497,14 +525,16 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
                 p for s in scopes for p in (*s["resourceDirectories"], *s.get("resourcePreparationInputs", ()))
                 if p not in outputs and preparation_input(p) and original(p)
             ))
-            tasks = [t for s in scopes for t in (s["classesTask"], *s.get("extraOutputTasks", ()))]
-            tasks.extend(s["archiveTask"] for s in scopes if "archiveTask" in s)
+            build = item.get("buildPath", "")
+            production_sets = [(s, t) for name, s, t in source_sets(item) if (item["projectDirectory"], name) in production]
             modules[-1]["native_compile"] = {
                 "build_root": model["rootDirectory"],
                 "compiler_arguments": {t["taskPath"]: t.get("compilerArgsIdentity")
                     for _, _, t in source_sets(item) if t.get("taskPath")},
-                "tasks": list(dict.fromkeys(item.get("buildPath", "") + t for t in tasks)),
-                "main_task": item.get("buildPath", "") + main["classesTask"],
+                "tasks": _native_tasks(scopes, build),
+                "main_tasks": _native_tasks([s for s, _ in production_sets], build),
+                "main_deferred": [t for s, task in production_sets for part in (s, task, s.get("archiveInputs", {}))
+                                  for t in part.get("deferredInputTasks", ())],
                 "outputs": [*outputs, *archives],
                 "archives": archives,
                 "resource_inputs": resource_inputs,

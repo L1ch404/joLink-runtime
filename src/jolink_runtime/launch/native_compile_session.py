@@ -34,7 +34,6 @@ class NativeCompileSession:
         target = next(m for m in modules if Path(m["module_root"]) == target_module)
         self.directory = Path(target["native_compile"]["build_root"])
         self.tasks = tuple(dict.fromkeys(t for m in modules for t in m["native_compile"].get("tasks", ())))
-        self.main_task = target["native_compile"].get("main_task")
         self._source_filters = source_filters(modules)
         tasks = [t for m in modules for t in m.get("compile_tasks", ())]
         self._main_tasks = [t for t in tasks if t.get("scope") == "main"]

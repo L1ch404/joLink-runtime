@@ -14,7 +14,7 @@ from java_support import call_workflow, open_mcp_session, require_real_mcp_java_
 
 
 @pytest.mark.mcp_java_e2e
-@pytest.mark.parametrize("layout", ["main", "upstream", "test-only", "fixture-main", "fixture-test", "fixture-joint", "mapped"])
+@pytest.mark.parametrize("layout", ["main", "upstream", "test-only", "fixture-main", "fixture-test", "fixture-joint", "mapped", "mapped-upstream"])
 def test_declared_gradle_outputs_follow_their_producers_and_stay_isolated(tmp_path, layout):
     require_real_mcp_java_e2e()
     gradle = os.environ.get("JOLINK_FAST_TEST_GRADLE")
@@ -24,7 +24,7 @@ def test_declared_gradle_outputs_follow_their_producers_and_stay_isolated(tmp_pa
 
     root = tmp_path / "project"
     variant = layout.startswith("fixture-")
-    multi = layout == "upstream" or variant
+    multi = layout in {"upstream", "mapped-upstream"} or variant
     test_only = layout in {"test-only", "fixture-test"}
     app = root / "application" if multi else root
     owner = root / "producer" if multi else root
@@ -89,7 +89,7 @@ gradle.taskGraph.whenReady { graph ->
     }
 }
 """.replace("SCOPE", scope)
-    if layout == "mapped":
+    if layout.startswith("mapped"):
         script = script.replace("from(bytecode.flatMap { it.destinationDirectory }) {",
             "from(sourceSets.named('main').flatMap { it.java.classesDirectory }.map { it.file('fixture/Encoded.class') }) {\n"
             "        into 'fixture'").replace("include 'fixture/Encoded.class'", "include 'Encoded.class'")
@@ -98,7 +98,7 @@ gradle.taskGraph.whenReady { graph ->
         env["GRADLE_ARGS"] = f'--offline -I "{init.as_posix()}"'
         script += "\nassert project.repoConfigured\n"
     declaration = ("selected.output.dir(generated)\ntasks.named(selected.classesTaskName) {dependsOn assemblePayload}"
-                   if layout in {"main", "mapped"} else "selected.output.dir([builtBy: assemblePayload], generated)")
+                   if layout in {"main", "mapped", "mapped-upstream"} else "selected.output.dir([builtBy: assemblePayload], generated)")
     extra = ""
     if variant:
         # An indirect task writes a directory also watched as a Jar input.
@@ -167,7 +167,7 @@ package fixture; public class PayloadTest {
     oracle = tmp_path / "oracle"
     shutil.copytree(root, oracle)
     base_command = [str(oracle / wrapper.name), "--offline", "--no-daemon", "--no-scan"]
-    if layout == "mapped":
+    if layout.startswith("mapped"):
         base_command.extend(["-I", str(init)])
     native = subprocess.run([*base_command,
                              ":application:test" if multi else ":test", "--tests", "fixture.PayloadTest"],
@@ -209,6 +209,11 @@ package fixture; public class PayloadTest {
                         return result
                     try:
                         before = marker.read_bytes() if marker.exists() else b""
+                        if layout == "mapped-upstream" and not reopened:
+                            result = await call(session, "java_compile", {"project_path": str(app)})
+                            assert result["ok"] and result["environment"]["backend"] == "gradle_native", result
+                            assert (owner / "build/extra-tree/inspect/fixture/proof.raw").is_file()
+                            assert (await call(session, "java_compile", {"project_path": str(app)}))["compiled"] == 0
                         if layout == "main" or variant:
                             # Cold Fast Test without an application's prior build.
                             cold = await check()
