@@ -13,6 +13,9 @@ import org.apache.maven.model.Plugin;
 import org.apache.maven.model.PluginExecution;
 import org.apache.maven.model.Resource;
 import org.apache.maven.project.MavenProject;
+import org.apache.maven.plugin.MojoExecution;
+import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 
 /** Discover tools from Maven's effective models before constructing a plan:
  * even looking up a goal's default phase can require the plugin's binary. */
@@ -55,6 +58,7 @@ final class ReactorPluginBootstrap {
             if (pom != null) files.add(pom.getCanonicalPath());
             if (!producers.contains(p)) continue;
             if (pom != null) inputs.add(pom.getCanonicalPath());
+            configuredFiles(session, p, inputs);
             String prefix = p.getGroupId().replace('.', '/') + "/" + p.getArtifactId() + "/" + p.getVersion()
                     + "/" + p.getArtifactId() + "-" + p.getVersion();
             artifacts.add(prefix + ".pom");
@@ -77,6 +81,34 @@ final class ReactorPluginBootstrap {
         ExportBuildWorldMojo.stringList(json, "artifacts", new ArrayList<>(artifacts), true);
         Files.write(output.resolve("reactor-plugins.json"), json.append('}').toString().getBytes(StandardCharsets.UTF_8));
         return true;
+    }
+
+    // The isolated plugin build also executes inherited goals on POM-only
+    // parents. Copy explicitly referenced files, not the entire checkout.
+    private static void configuredFiles(MavenSession session, MavenProject project, Set<String> inputs) throws Exception {
+        MavenProject previous = session.getCurrentProject();
+        Path root = session.getTopLevelProject().getBasedir().getCanonicalFile().toPath();
+        Path build = new File(project.getBuild().getDirectory()).getCanonicalFile().toPath();
+        Set<String> files = new LinkedHashSet<>();
+        try {
+            session.setCurrentProject(project);
+            for (Plugin plugin : project.getBuildPlugins()) {
+                for (PluginExecution execution : plugin.getExecutions()) {
+                    if (execution.getGoals().isEmpty() || "none".equals(execution.getPhase())) continue;
+                    String goal = execution.getGoals().get(0);
+                    Xpp3Dom config = project.getGoalConfiguration(plugin.getGroupId(), plugin.getArtifactId(), execution.getId(), goal);
+                    if (config == null) continue;
+                    MojoExecution mojo = new MojoExecution(plugin, goal, execution.getId());
+                    SourcePreparation.collectPaths(config, new PluginParameterExpressionEvaluator(session, mojo), project, files, false, false);
+                }
+            }
+        } finally {
+            session.setCurrentProject(previous);
+        }
+        for (String name : files) {
+            Path file = new File(name).toPath();
+            if (file.startsWith(root) && !file.startsWith(build) && Files.isRegularFile(file)) inputs.add(name);
+        }
     }
 
     private static void input(Set<String> inputs, MavenProject p, String path) throws IOException {

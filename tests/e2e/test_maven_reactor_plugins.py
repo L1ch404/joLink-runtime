@@ -129,6 +129,18 @@ def test_build_plugin_is_prepared_once_and_refreshed_by_source(tmp_path, depende
         pytest.skip("JDK 17 required")
     root = tmp_path / "local reactor"
     helper, plugin, app, expected = _reactor(root, dependency)
+    if dependency:
+        # An inherited execution reads a file outside the plugin's module.
+        rules = root / "build-options.properties"
+        rules.write_text("fixture.increment=0")
+        (root / "helper/definitions/increment").write_text("${fixture.increment}")
+        pom = root / "helper/pom.xml"
+        pom.write_text(pom.read_text().replace("<resource>", "<resource><filtering>true</filtering>"))
+        parent = root / "pom.xml"
+        parent.write_text(parent.read_text().replace("</pluginManagement>", """</pluginManagement>
+          <plugins><plugin><artifactId>maven-resources-plugin</artifactId>
+          <configuration><filters><filter>${maven.multiModuleProjectDirectory}/build-options.properties</filter></filters>
+          </configuration></plugin></plugins>"""))
     env = dict(os.environ, JAVA_HOME=home, PATH=str(Path(home)/"bin")+os.pathsep+os.environ["PATH"],
                MAVEN_ARGS="--offline", JOLINK_LOG_LEVEL="INFO", XDG_CACHE_HOME=str(tmp_path / "cache"))
     if os.name == "nt":
@@ -189,7 +201,7 @@ def test_build_plugin_is_prepared_once_and_refreshed_by_source(tmp_path, depende
                         assert updated.get("ok") and live() == "22", updated
                         assert builds() == 2
                         if dependency:
-                            (root / "helper/definitions/increment").write_text("5")
+                            rules.write_text("fixture.increment=5")
                             expected.write_text("27")
                             await test()
                             assert live() == "22"
