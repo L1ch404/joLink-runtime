@@ -142,6 +142,7 @@ final class SourcePreparation {
                     collectPaths(execution.getConfiguration(), evaluator, project, postInputs, false, true);
                     continue; // Its input is compiled bytecode, not just prepared source.
                 }
+                ReactorAttachments.prepare(session, execution, plans, plugins, inputs, resources);
                 Set<String> paths = new LinkedHashSet<>();
                 Set<String> rootsBefore = sourceRoots(project);
                 PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, execution);

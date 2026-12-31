@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from jolink_runtime.launch.java_source_layout import javadoc_declarations, source_relative_path
+from jolink_runtime.launch.java_source_layout import java_headers, javadoc_declarations, source_relative_path
 
 
 @pytest.mark.parametrize(
@@ -70,3 +70,24 @@ def test_javadoc_ignores_method_edits_and_comment_like_literals():
     assert before == javadoc_declarations(source.replace(b"not a tag", b"edited"), "UTF-8")
     assert before == javadoc_declarations(source.replace(b"return", b"int x=1; return"), "UTF-8")
     assert before != javadoc_declarations(source.replace(b"task;", b"other;"), "UTF-8")
+
+
+@pytest.mark.parametrize("signature", [
+    "int f() throws Exception",
+    "@A(value=1, type=String.class) int f()",
+    "@A(names={\"x\",\"y\"}) int f() throws IOException, SQLException",
+    "int f(@A(value=1) int arg)",
+])
+def test_compiler_headers_ignore_bodies_not_annotations_or_throws(signature):
+    def header(declaration, value):
+        text = f"class C {{ {declaration} {{ return {value}; }} }}"
+        return java_headers(text.encode(), "UTF-8")
+    assert header(signature, 1) == header(signature, 2)
+    assert header(signature, 1) != header(signature.replace("f(", "g("), 1)
+    assert header(signature, 1) != header("@B " + signature, 1)
+    assert header("int f() throws IOException", 1) != header("int f() throws Exception", 1)
+
+
+def test_compiler_headers_preserve_field_initializers_and_nested_declarations():
+    source = b"class C { Object o = new Object() { int x = 2; }; record R(@A(k=1) int v) { static final int N=2; } }"
+    assert java_headers(source, "utf-8") == source

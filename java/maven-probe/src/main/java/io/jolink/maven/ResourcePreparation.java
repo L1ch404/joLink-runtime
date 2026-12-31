@@ -68,7 +68,7 @@ final class ResourcePreparation implements AutoCloseable {
             plugins.executeMojo(session, execution);
             if (observeInputs) collectInputs(original, evaluator, execution);
             // A later preparation goal may read the normal Maven output path.
-            prepared.publish(false);
+            prepared.publish(Publisher.RESOURCES);
         } finally {
             execution.setConfiguration(original);
         }
@@ -118,8 +118,7 @@ final class ResourcePreparation implements AutoCloseable {
         try {
             execution.setConfiguration(configured);
             plugins.executeMojo(session, execution);
-            prepared.compiled = true;
-            prepared.publish(false);
+            prepared.publish(Publisher.COMPILER);
         } finally {
             execution.setConfiguration(original);
         }
@@ -189,13 +188,13 @@ final class ResourcePreparation implements AutoCloseable {
             inputs.remove(root.toString());
         }
         for (Output output : outputs.values()) {
-            output.publish(true);
+            output.publish(Publisher.FINAL);
             if (output.compiled) project.setContextValue(BINARIES, output.directory.toString());
             inputs.add(output.directory.toString());
-            for (Path file : files(output.directory)) {
+            for (Path file : output.published) {
                 // Native tests rewrite the shared Maven output. The staged
                 // binaries above, not those copies, are our compiler inputs.
-                if (output.compiled && file.toString().endsWith(".class")) continue;
+                if (output.compilerFiles.contains(file)) continue;
                 inputs.add(output.nativeDirectory.resolve(file).toString());
             }
         }
@@ -278,10 +277,14 @@ final class ResourcePreparation implements AutoCloseable {
         }
     }
 
+    private enum Publisher { RESOURCES, COMPILER, FINAL }
+
     private static final class Output {
         final Path nativeDirectory, ownership, staging;
         Path directory;
         boolean compiled;
+        Set<Path> published = Collections.emptySet();
+        final Set<Path> compilerFiles = new HashSet<>();
         final Set<Path> previous;
         Output(Path destination, Path directory) throws Exception {
             this.nativeDirectory = destination;
@@ -295,8 +298,16 @@ final class ResourcePreparation implements AutoCloseable {
             // used by another cached launch/Test model.
             staging = Files.createTempDirectory(directory.getParent(), "resources-");
         }
-        void publish(boolean removeObsolete) throws Exception {
+        void publish(Publisher step) throws Exception {
+            boolean removeObsolete = step == Publisher.FINAL;
             Set<Path> current = files(staging);
+            if (step == Publisher.COMPILER) {
+                compiled = true;
+                // Keep metadata and bytecode together. Earlier resources in
+                // the same tree are still owned by their own preparation step.
+                for (Path file : current) if (!published.contains(file)) compilerFiles.add(file);
+            }
+            published = current;
             if (compiled && removeObsolete) {
                 // A running JVM may load a class for the first time after Fast Test
                 // refreshes this same module. Never change its classpath in place.

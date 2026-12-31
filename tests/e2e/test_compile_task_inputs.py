@@ -138,15 +138,21 @@ compileTestJava.options.compilerArgs.add('-XDenableSunApiLintControl')
 
 @pytest.mark.mcp_java_e2e
 @pytest.mark.parametrize("system", ["maven", "gradle"])
-def test_native_test_keeps_live_main_and_both_disk_baselines(tmp_path, system):
+@pytest.mark.parametrize("cross_entry", [True, False])
+def test_native_test_keeps_live_main_and_both_disk_baselines(tmp_path, system, cross_entry):
     env = environment(tmp_path)
-    root, _, config, source, port = project_fixture(tmp_path, system, False)
+    root, app, config, source, port = project_fixture(tmp_path, system, cross_entry)
+    if cross_entry and system == "gradle":
+        (root / "settings.gradle").write_text("rootProject.name='configuration'\ninclude 'app'\n")
+        config = config.rename(app / "build.gradle")
     _native_test_task(config, system)
-    aux = root / "additional/example/Aux.java"
+    aux = app / "additional/example/Aux.java"
     aux.parent.mkdir(parents=True)
     aux.write_text("package example; public class Aux {}")
-    test = root / "src/test/java/example/ReadyTest.java"
+    test = app / "src/test/java/example/ReadyTest.java"
     test.write_text(test.read_text().replace('System.getProperty("expected")', '"B"'))
+
+    expected = b"C" if cross_entry else b"B"
 
     def observed():
         with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}", timeout=5) as reply:
@@ -157,25 +163,35 @@ def test_native_test_keeps_live_main_and_both_disk_baselines(tmp_path, system):
             for reopen in (False, True):
                 async with open_mcp_session(log, environment=env) as session:
                     async def call(tool, **kw):
-                        return await call_workflow(session, tool, dict(project_path=str(root), **kw))
+                        entry = app if tool in ("java_compile", "java_run_tests") else root
+                        return await call_workflow(session, tool, dict(project_path=str(entry), **kw))
 
                     try:
                         start = await call("java_start_app", main_class="example.App", ready_port=port,
                                            launch_options={"jdwp_port": reserve_local_port()})
-                        assert start["ok"] and observed() == (b"B" if reopen else b"A"), start
+                        assert start["ok"] and observed() == (expected if reopen else b"A"), start
                         if not reopen:
                             source.write_text(source.read_text().replace("(char)s.read()", "(char)(s.read()+1)"))
                         result = await call("java_run_tests", tests=["example.ReadyTest"])
                         assert result.get("passed") and result["environment"]["backend"] == system + "_native", result
                         if reopen:
                             assert result.get("compiled") == 0, result
-                        assert observed() == (b"B" if reopen else b"A")
+                        assert observed() == (expected if reopen else b"A")
+                        if cross_entry and not reopen:
+                            source.write_text(source.read_text().replace("s.read()+1", "s.read()+2"))
+                            compiled = await call("java_compile")
+                            assert compiled["environment"]["backend"] == "jdt" and compiled["compiled"] == 1, compiled
                         update = await call("java_apply_changes")
-                        assert update["pid"] == start["pid"] and observed() == b"B", update
+                        if cross_entry:
+                            assert update["compiled"] == 0, update
+                        assert update["pid"] == start["pid"] and observed() == expected, update
                         main = await call("java_compile")
                         assert main["environment"]["backend"] == "jdt" and main["compiled"] == 0, main
                         restart = await call("java_restart_app")
-                        assert restart["pid"] != start["pid"] and observed() == b"B", restart
+                        assert restart["pid"] != start["pid"] and observed() == expected, restart
+                        if cross_entry and not reopen:
+                            test.write_text(test.read_text().replace('"B"', '"C"'))
+                            assert (await call("java_run_tests", tests=["example.ReadyTest"]))["passed"]
                     finally:
                         await call("java_stop_app")
     anyio.run(scenario)

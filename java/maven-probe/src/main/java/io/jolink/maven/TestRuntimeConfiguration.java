@@ -5,7 +5,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -14,7 +13,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.maven.artifact.Artifact;
 import org.apache.maven.artifact.resolver.filter.ArtifactFilter;
-import org.apache.maven.artifact.resolver.filter.IncludesArtifactFilter;
 import org.apache.maven.artifact.resolver.filter.ScopeArtifactFilter;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.model.Plugin;
@@ -245,16 +243,7 @@ final class TestRuntimeConfiguration {
             }
         }
         ArtifactFilter byScope = scope.isEmpty() ? null : new ScopeArtifactFilter(scope);
-        ArtifactFilter byPattern = null;
-        // Exact group:artifact is already supported by Maven core. Do not
-        // resolve the entire test-plugin realm on this common offline path.
-        if (patterns.stream().allMatch(p -> p.matches("[^:*?]+:[^:*?]+"))) {
-            byPattern = new IncludesArtifactFilter(patterns);
-        } else {
-            ClassLoader loader = plugins.getPluginRealm(session, descriptor.getPluginDescriptor());
-            byPattern = (ArtifactFilter) loader.loadClass("org.apache.maven.shared.artifact.filter.PatternIncludesArtifactFilter")
-                    .getConstructor(Collection.class).newInstance(patterns);
-        }
+        ArtifactFilter byPattern = MojoParameters.artifactFilter(patterns, session, plugins, descriptor);
         List<String> excluded = new ArrayList<>();
         for (Artifact artifact : project.getArtifacts()) {
             if (artifact.getFile() != null && ((byScope != null && byScope.include(artifact))

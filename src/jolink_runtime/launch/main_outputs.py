@@ -101,10 +101,11 @@ class MainOutputs:
                          for m in plan.modules}
 
     def _owner(self):
-        project = self.manager._project
-        if project is not None and project.compiler is self.producer:
-            return project
-        return self.manager._alternate
+        with self.manager._lock:
+            project = self.manager._project
+            if project is not None and project.compiler is self.producer:
+                return project
+            return self.manager._alternate
 
     @property
     def ready(self):

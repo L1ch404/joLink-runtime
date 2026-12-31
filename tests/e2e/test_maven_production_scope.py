@@ -128,7 +128,8 @@ def test_java_body_keeps_prepared_compiler_but_inlined_constant_refreshes_it(tmp
       <sourceDir>${project.basedir}/other</sourceDir></sourceDirs></configuration>
       </execution></executions></plugin>"""))
     java = project / "src/main/java/example/Number.java"
-    java.write_text("package example; public class Number { public static final int N=41; public static int add(){return 1;} }")
+    java.write_text("package example; public class Number { public static final int N=41; "
+                    "@SuppressWarnings(value=\"unused\") public static int add() throws RuntimeException {return 1;} }")
     other = project / "other/Const.kt"
     other.parent.mkdir()
     other.write_text("package example\nobject Const { @JvmStatic fun get() = Number.N }")
@@ -230,6 +231,7 @@ public class Generate extends AbstractMojo {
     int code=javax.tools.ToolProvider.getSystemJavaCompiler().run(null,null,null,
         "--release","11","-d",outputDir.toString(),source.toString());
     if(code!=0) throw new Exception("compile failed");
+    java.nio.file.Files.writeString(outputDir.toPath().resolve("compiler.index"), value);
    } finally { java.nio.file.Files.delete(source); java.nio.file.Files.delete(source.getParent()); }
   } catch(Exception e){throw new MojoExecutionException("model failed",e);}
  }
@@ -244,6 +246,9 @@ public class Generate extends AbstractMojo {
         </executions></plugin></plugins>"""))
     model = module / "model.txt"
     model.write_text("11")
+    resource = module / "src/main/resources/ordinary.txt"
+    resource.parent.mkdir(parents=True, exist_ok=True)
+    resource.write_text("resource")
     app.write_text(app.read_text().replace("String.valueOf(value())",
         'String.valueOf(e.getRequestURI().getPath().equals("/late") ? Late.get() : value())'))
     port = reserve_local_port()
@@ -265,10 +270,17 @@ public class Generate extends AbstractMojo {
                     start = await call("java_start_app", main_class="fixture.App", ready_port=port,
                         launch_options={"app_args": [str(port)], "jdwp_port": reserve_local_port()})
                     assert start.get("ok") and observe() == "11", start
+                    # Native builds can rewrite the compiler's metadata. Only
+                    # the private compiler output and regular resources matter.
+                    classes = module / "target/classes"
+                    (classes / "compiler.index").write_text("rewritten by native tools")
                     app.write_text(app.read_text().replace("+ 0;", "+ 1;"))
                     delta = await call("java_apply_changes")
                     assert delta.get("applied") and observe() == "12", delta
                     assert "reason=preparation_stamps_changed" not in (tmp_path / "mcp.log").read_text()
+                    (classes / "ordinary.txt").unlink()
+                    assert (await call("java_compile"))["ok"]
+                    assert (classes / "ordinary.txt").read_text() == "resource"
                     model.write_text("18")
                     expected.write_text("19")
                     changed = await call("java_run_tests", tests=["fixture.AppTest"])

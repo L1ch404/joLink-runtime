@@ -111,3 +111,28 @@ def test_native_test_slot_retains_one_modules_compiler_only(tmp_path):
     manager._select_compiler("maven", tmp_path / "other", native=True)
     manager.close()
     assert sorted(closed) == ["main", "test"]
+
+
+def test_application_reads_compiler_ownership_as_one_snapshot(tmp_path):
+    manager = FastTestManager()
+    jdt = SimpleNamespace(compiler=SimpleNamespace(ready=True, _main_projects=()), published_main=None)
+    native = SimpleNamespace(compiler=object())
+    manager._project, manager._alternate = native, jdt
+    view = MainOutputs(manager, jdt, SimpleNamespace(modules=[]))
+    started = threading.Event()
+
+    def read():
+        started.set()
+        return view.ready
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # Pause a writer between its two stores. No reader may observe
+        # that the live JDT producer has disappeared.
+        with manager._lock:
+            manager._alternate = native
+            result = pool.submit(read)
+            assert started.wait(2)
+            with pytest.raises(TimeoutError):
+                result.result(timeout=0.05)
+            manager._project = jdt
+        assert result.result(timeout=2)

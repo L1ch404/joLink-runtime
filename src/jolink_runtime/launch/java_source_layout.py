@@ -60,15 +60,19 @@ def java_headers(content: bytes, encoding: str) -> bytes:
                 start = match.start()
             continue
         parentheses += (token == "(") - (token == ")")
-        if parentheses or token not in ("{", "}", ";"):
+        # Only outer tokens classify the block. Keep the actual text (including
+        # annotation values and throws types) verbatim in the fingerprint.
+        if parentheses:
+            continue
+        if token not in ("{", "}", ";"):
             header.append(token)
             continue
-        if (token == "{" and header[-1:] == [")"] and
+        if (token == "{" and (header[-1:] == [")"] or "throws" in header) and
                 not {"class", "interface", "record", "enum", "new", "="}.intersection(header)):
             parts.append(text[start:match.end()])
             depth = 1
         header.clear()
-    if depth:
+    if depth or parentheses:
         return content
     return ("".join(parts) + text[start:]).encode("utf-8")
 

@@ -4,11 +4,11 @@
   "maven_probe": {
     "artifact_id": "jolink-maven-probe",
     "group_id": "io.jolink",
-    "implementation_id": "58252664df2ad1d549beb8d44edab7222f6cd285c2bfb72c5380bbec877bde1e",
-    "pom_sha256": "66b8688403ff1c221c5639bb30030791da8d59daa0811f2cb21f3b40606a0607",
+    "implementation_id": "2d6264f0406958843a9ed2093267db7a8245d4e49cfd6cf2f6676b3ddacc7420",
+    "pom_sha256": "59931d009d3d7a9b139e9c25912ddca109893fecf940b43fcd5a90bd8f95107d",
     "schema": "jolink.maven-build-world-probe.v2",
-    "sha256": "7da2f6736fa43bd1402b595703fbf90f56276a62a73870e6e82c4c99924fbf9c",
-    "version": "0.1.0-fasttest120"
+    "sha256": "fe05dc6970636e91d7ffaeace49fe63fd25613d669bc3a6287011dd21e0b2597",
+    "version": "0.1.0-fasttest125"
   },
   "schema_version": 1,
   "test_runner": {

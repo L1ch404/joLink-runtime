@@ -258,3 +258,18 @@ def test_non_maven_options_do_not_override_maven_environment(
 
     assert preferences.custom_maven_home == project / "correct-maven"
     assert preferences.active_profiles == ()
+
+
+def test_only_reactor_members_share_idea_settings_and_explicit_module_settings_win(tmp_path):
+    importer = IdeaEnvironmentImporter(idea_config_roots=())
+    member = tmp_path / "module"
+    unrelated = tmp_path / "other"
+    _write(tmp_path / "pom.xml", "<project><modules><module>module</module></modules></project>")
+    for path in member, unrelated:
+        _write(path / "pom.xml", "<project/>")
+    misc = '<project><component name="ProjectRootManager" project-jdk-name="{}"/></project>'
+    _write(tmp_path / ".idea/misc.xml", misc.format("parent"))
+    assert importer.import_preferences(member).project_jdk_name == "parent"
+    assert importer.import_preferences(unrelated).project_jdk_name is None
+    _write(member / ".idea/misc.xml", misc.format("child"))
+    assert importer.import_preferences(member).project_jdk_name == "child"

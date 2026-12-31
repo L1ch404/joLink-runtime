@@ -870,21 +870,24 @@ class FastTestManager:
             if provider.kind == "gradle" else attempt.project_path
         )
         preferences = self._preferences(attempt, preferences_root).cache_values()
-        if self._alternate and self._alternate.project_root == attempt.project_path:
-            # A native test graph can coexist with the launch/compile-only JDT graph.
-            self._select_compiler(provider.kind, self._alternate.module_root, native=attempt.compile_scope != "main")
+        main_only = attempt.compile_scope == "main"
+        # Launch may start at the reactor root; compile(main) addresses its
+        # resolved module. Test selection and preferences still belong to the caller.
+        other = self._alternate
+        if other and attempt.project_path in (other.project_root, other.module_root):
+            self._select_compiler(provider.kind, other.module_root, native=not main_only)
         project = self._project
         if (
             project is not None
-            and project.project_root == attempt.project_path
             and project.build_system == provider.kind
             and project.compiler.ready
             and not temporary_fallback(getattr(project, "compile_details", {}))
-            and ((attempt.compile_scope == "main" and attempt.project_path == project.module_root)
-                 or (isinstance(project, _FastTestProject) and self._test_task_matches(project, attempt)
+            and ((main_only and attempt.project_path == project.module_root)
+                 or (project.project_root == attempt.project_path and isinstance(project, _FastTestProject)
+                     and self._test_task_matches(project, attempt)
                      and self._test_selection_in_module(project, attempt.tests)))
             and self._cache.snapshot_is_current(
-                attempt.project_path, provider.kind, project.configuration_snapshot,
+                project.project_root, provider.kind, project.configuration_snapshot,
                 build_preferences=preferences,
             )
         ):
@@ -2230,14 +2233,17 @@ class FastTestManager:
             return
         use_current = isinstance(current.compiler, NativeCompileSession) == native
         if use_current != (current is self._project):
-            self._project, self._alternate = self._alternate, self._project
+            with self._lock:
+                self._project, self._alternate = self._alternate, self._project
 
     def _drop_project(self, *, all_backends=False) -> None:
-        if all_backends and self._alternate is not None:
-            self._alternate.close()
-            self._alternate = None
-        project = self._project
-        self._project = None
+        with self._lock:
+            project, self._project = self._project, None
+            alternate = self._alternate if all_backends else None
+            if all_backends:
+                self._alternate = None
+        if alternate is not None:
+            alternate.close()
         if project is not None:
             project.close()
 

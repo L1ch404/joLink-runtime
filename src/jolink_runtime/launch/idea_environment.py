@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .maven_reactor import maven_build_root
+
 
 _MAX_XML_BYTES = 2 * 1024 * 1024
 _MACRO_PATTERN = re.compile(r"\$[A-Z][A-Z0-9_]*\$")
@@ -111,6 +113,11 @@ class IdeaEnvironmentImporter:
         project_path: str | os.PathLike[str],
     ) -> IdeaBuildPreferences:
         project_root = Path(project_path).expanduser().resolve(strict=True)
+        # A module opened separately owns its preferences. Otherwise use the
+        # enclosing Maven project's settings, not an arbitrary ancestor's.
+        if (not (project_root / ".idea").is_dir() and (project_root / "pom.xml").is_file()
+                and any((p / ".idea").is_dir() for p in project_root.parents)):
+            project_root = maven_build_root(project_root)
         warnings: list[str] = []
         workspace = self._read_project_xml(
             project_root,

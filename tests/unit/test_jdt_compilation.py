@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -532,7 +533,7 @@ def test_launch_and_test_aliases_follow_their_own_runtime_models(plan, tmp_path,
         module_root=tests.module_root, candidate=candidate, worker_java=worker, resource_modules=tests.modules)
     published = tmp_path / "published"
     project = SimpleNamespace(compiler=compiler, workspace_lease=lease, published_main=SimpleNamespace(name=published))
-    view = MainOutputs(SimpleNamespace(_project=project), project, launch)
+    view = MainOutputs(SimpleNamespace(_project=project, _lock=threading.RLock()), project, launch)
     name = module_name(lib["module_root"])
     output = Path(lib["output_directory"])
     entries = [launch_alias, test_alias, output]
