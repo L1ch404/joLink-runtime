@@ -212,6 +212,9 @@ def test_maven_mapping_keeps_generators_and_skips_declared_checks(tmp_path, loca
             "</modelVersion>",
             "</modelVersion><parent><groupId>example</groupId><artifactId>mapping-parent</artifactId><version>1</version><relativePath>parent/pom.xml</relativePath></parent>",
         )
+        # An unrelated child mapping must not replace the parent's filter.
+        local = management.replace(declaration, mapping(group, goal="unrelated"))
+        text = text.replace("<build>", "<build>" + local)
         # Keep later override tests on the actual inherited configuration source.
         config.write_text(text)
         config = parent

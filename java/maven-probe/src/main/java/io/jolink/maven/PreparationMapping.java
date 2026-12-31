@@ -51,15 +51,16 @@ final class PreparationMapping {
             incremental = directive.incremental;
             return directive.ignore ? "project_m2e_instruction" : null;
         }
-        // Maven has already merged active profiles, parent configuration and properties.
-        if (project.getPluginManagement() != null) {
-            for (Plugin plugin : project.getPluginManagement().getPlugins()) {
-                if ("org.eclipse.m2e".equals(plugin.getGroupId()) && "lifecycle-mapping".equals(plugin.getArtifactId())) {
-                    Xpp3Dom config = (Xpp3Dom) plugin.getConfiguration();
-                    String action = action(child(config, "lifecycleMappingMetadata"), execution, evaluator, false);
-                    if (action != null) return "ignore".equals(action) ? "project_m2e_mapping" : null;
-                }
-            }
+        // Maven merges like-named XML children. An unrelated child
+        // pluginExecution can hide a parent's filter in the effective model.
+        for (MavenProject owner = project; owner != null; owner = owner.getParent()) {
+            if (owner.getPluginManagement() == null) continue;
+            Plugin mapping = owner.getPluginManagement().getPluginsAsMap().get("org.eclipse.m2e:lifecycle-mapping");
+            if (mapping == null || (owner != project && !mapping.isInherited())) continue;
+            Xpp3Dom config = (Xpp3Dom) mapping.getConfiguration();
+            String action = action(child(config, "lifecycleMappingMetadata"), execution, evaluator, false);
+            if (action != null) return "ignore".equals(action) ? "project_m2e_mapping" : null;
+            if (config != null && "override".equals(config.getAttribute("combine.self"))) break;
         }
         if (directive != null) {
             incremental = directive.incremental;
