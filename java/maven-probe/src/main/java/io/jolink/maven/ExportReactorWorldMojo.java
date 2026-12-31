@@ -36,6 +36,19 @@ public final class ExportReactorWorldMojo extends AbstractMojo {
     @Component private org.apache.maven.model.building.ModelProcessor modelProcessor;
     @Component private org.apache.maven.lifecycle.internal.MojoExecutor mojoExecutor;
 
+    private static final java.util.regex.Pattern PROPERTY_NAME =
+            java.util.regex.Pattern.compile("[\\p{L}_][\\p{L}\\p{N}\\p{M}._-]*");
+
+    private static org.apache.maven.model.Model exportModel(org.apache.maven.model.Model model) {
+        // Mojo-generated keys need not be XML names (e.g. a conditional
+        // qualifier). Leave them available to Maven, not as invalid POM tags.
+        if (model.getProperties().stringPropertyNames().stream().allMatch(k -> PROPERTY_NAME.matcher(k).matches()))
+            return model;
+        org.apache.maven.model.Model copy = model.clone();
+        copy.getProperties().keySet().removeIf(k -> !PROPERTY_NAME.matcher(k.toString()).matches());
+        return copy;
+    }
+
     public void execute() throws MojoExecutionException {
         // Maven already loaded the injected repository settings. Downstream
         // Mojos must see the user's original path, never our disposable copy.
@@ -238,7 +251,7 @@ public final class ExportReactorWorldMojo extends AbstractMojo {
                 String key = Integer.toHexString(p.getBasedir().getCanonicalPath().hashCode());
                 try (java.io.Writer writer = java.nio.file.Files.newBufferedWriter(
                         output.toPath().resolve(key+".pom.xml"), java.nio.charset.StandardCharsets.UTF_8)) {
-                    new MavenXpp3Writer().write(writer, p.getModel());
+                    new MavenXpp3Writer().write(writer, exportModel(p.getModel()));
                 }
             }
         } catch (Exception error) {

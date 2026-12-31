@@ -141,3 +141,55 @@ def test_launch_and_test_preserve_unchanged_resource_outputs(tmp_path, multi, fi
     known_issue = anyio.run(scenario)
     if known_issue:
         pytest.xfail(known_issue)
+
+
+@pytest.mark.mcp_java_e2e
+def test_early_property_producers_feed_resources_before_both_consumers(tmp_path):
+    import shutil
+    import subprocess
+    from urllib.request import urlopen
+    from java_support import call_workflow
+    from test_java_compile import environment
+
+    env = environment(tmp_path)
+    root, _, pom, app, port = project_fixture(tmp_path, "maven", False)
+    pom.write_text(pom.read_text()
+        .replace("<resource>", "<resource><filtering>true</filtering>")
+        .replace("<plugins>", """<plugins><plugin><groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId><version>3.6.1</version><executions>
+        <execution><id>version</id><goals><goal>parse-version</goal></goals>
+          <configuration><propertyPrefix>sdk</propertyPrefix><versionString>7.2.3</versionString></configuration>
+        </execution><execution><id>short</id><phase>initialize</phase><goals><goal>regex-property</goal></goals>
+          <configuration><name>selected</name><value>${sdk.majorVersion}</value>
+          <regex>7</regex><replacement>A</replacement></configuration>
+        </execution></executions></plugin>"""))
+    (root / "resourcesA/value.txt").write_text("${selected}")
+    oracle = tmp_path / "oracle"
+    shutil.copytree(root, oracle)
+    subprocess.run(["mvn", "-q", "-o", "test"], cwd=oracle, env=env, check=True)
+    assert (oracle / "target/classes/value.txt").read_text() == "A"
+
+    def body():
+        with urlopen(f"http://127.0.0.1:{port}/", timeout=5) as reply:
+            return reply.read()
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                async def call(tool, **kw):
+                    return await call_workflow(session, tool, dict(project_path=str(root), **kw))
+                compiled = await call("java_compile")
+                assert compiled["ok"], compiled
+                tested = await call("java_run_tests", tests=["example.ReadyTest"])
+                assert tested.get("passed"), tested
+                try:
+                    start = await call("java_start_app", main_class="example.App", ready_port=port,
+                                       launch_options={"jdwp_port": reserve_local_port()})
+                    assert start["ok"] and body() == b"A"
+                    app.write_text(app.read_text().replace("(char)s.read()", "(char)(s.read()+1)"))
+                    hot = await call("java_apply_changes")
+                    assert hot["pid"] == start["pid"] and body() == b"B", hot
+                    assert (await call("java_restart_app"))["ok"] and body() == b"B"
+                finally:
+                    await call("java_stop_app")
+    anyio.run(scenario)

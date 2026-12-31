@@ -37,6 +37,12 @@ final class PreparationMapping {
         }
     }
 
+    boolean earlyInput(MavenSession session, MojoExecution execution) throws Exception {
+        String phase = execution.getLifecyclePhase();
+        return ("validate".equals(phase) || "initialize".equals(phase))
+                && "execute".equals(action(defaults, execution, new PluginParameterExpressionEvaluator(session, execution), false));
+    }
+
     String skipReason(MavenSession session, MavenProject project, MojoExecution execution) throws Exception {
         PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, execution);
         incremental = false;

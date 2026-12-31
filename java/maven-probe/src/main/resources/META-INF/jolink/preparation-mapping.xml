@@ -4,6 +4,31 @@
      https://docs.openrewrite.org/reference/rewrite-maven-plugin -->
 <lifecycleMappingMetadata>
   <pluginExecutions>
+    <!-- EARLY inputs for later resource, compilation and packaging steps.
+         Other validate/initialize goals stay outside development preparation. -->
+    <pluginExecution>
+      <pluginExecutionFilter>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId>
+        <versionRange>[0,)</versionRange>
+        <goals>
+          <goal>parse-version</goal>
+          <goal>regex-property</goal>
+          <goal>regex-properties</goal>
+          <goal>maven-version</goal>
+        </goals>
+      </pluginExecutionFilter>
+      <action><execute/></action>
+    </pluginExecution>
+    <pluginExecution>
+      <pluginExecutionFilter>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>properties-maven-plugin</artifactId>
+        <versionRange>[0,)</versionRange>
+        <goals><goal>read-project-properties</goal></goals>
+      </pluginExecutionFilter>
+      <action><execute/></action>
+    </pluginExecution>
     <!-- Before 2.10 these goals hard-code javadoc/test-javadoc inside the
          plugin and do not expose a classifier parameter. They only attach
          documentation; project/plugin execution mappings still take precedence. -->

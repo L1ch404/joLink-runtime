@@ -93,7 +93,7 @@ final class SourcePreparation {
                         || (compiledTests && "test-compile".equals(phase)));
                 boolean lateFrontend = front != null && (front.builds(execution) || front.copies(execution));
                 if (!descriptor && ((!MAIN.contains(phase) && !(tests && TEST.contains(phase)) && !afterCompile && !lateFrontend
-                        && !mainCompiler && !testCompiler) ||
+                        && !mainCompiler && !testCompiler && !mapping.earlyInput(session, execution)) ||
                         !(resource || isDeclared(project, execution)))) continue;
                 plans.setupMojoExecution(session, project, execution);
                 RequestedTests.configure(project, execution, execution.getConfiguration());
