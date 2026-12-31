@@ -1820,6 +1820,7 @@ class PersistentJdtCompileSession:
             "sources": dict(self.indexed_sources()),
             "compile_state": self._working_compile_state,
             "tests_pending": getattr(self, "tests_pending", False),
+            "tests_built": getattr(self, "tests_built", True),
             "error_count": self._last_compile_error_count,
             "diagnostics": self._last_compile_diagnostics,
             "lombok_configuration": self._lombok.snapshot(),
@@ -2089,6 +2090,7 @@ class PersistentJdtCompileSession:
             self._restore_compile_input_state(saved)
             self._working_compile_state = saved.get("compile_state", "valid")
             self.tests_pending = saved.get("tests_pending", False)
+            self.tests_built = saved.get("tests_built", not self.tests_pending)
             self._last_compile_error_count = saved.get("error_count", 0)
             self._last_compile_diagnostics = tuple(saved.get("diagnostics", ()))
             for original, (relative, stamp) in saved.get("sources", saved).items():

@@ -181,6 +181,7 @@ class TestAttempt:
     post_test_ms: float | None = None
     compiled_source_count: int | None = None
     compile_backend: str | None = None
+    initial_test_error: JdtCompileError | None = None
     compile_details: dict = field(default_factory=dict)
     compiled_source_units: tuple[str, ...] = ()
     result: dict[str, Any] | None = None
@@ -541,10 +542,26 @@ class FastTestManager:
                         attempt.compiled_source_count = None
                     attempt.state = "compiling"
                     attempt.require_not_cancelled()
+                    first_tests = (isinstance(project.compiler, ModuleCompileSession)
+                                   and not project.compiler.main_only and not project.compiler.tests_built)
                     compiled = compile_project_changes(project, selected_sources)
                     attempt.require_not_cancelled()
                     attempt.record_compilation(compiled)
-                    if not compiled.main_compile_ok or not compiled.test_compile_ok:
+                    if first_tests and compiled.main_compile_ok and not compiled.test_compile_ok:
+                        # Only the production graph has been verified. Recreate
+                        # the native plan on failure, never on the JDT hot path.
+                        attempt.initial_test_error = JdtCompileError("JDT_TEST_FULL_COMPILE_FAILED",
+                            "The first JDT test compilation failed.", context={
+                                "error_count": compiled.error_count, "diagnostics": list(compiled.diagnostics),
+                                "diagnostics_truncated": compiled.diagnostics_truncated,
+                                "main_compile_ok": True, "test_compile_ok": False})
+                        try:
+                            project = self._project = self._bootstrap(attempt)
+                        finally:
+                            attempt.initial_test_error = None
+                        attempt.compile_details.update(project.compile_details)
+                        attempt.compile_backend = project.compiler.strategy
+                    elif not compiled.main_compile_ok or not compiled.test_compile_ok:
                         attempt.state = "compile_failed"
                         attempt.result = {
                             "ok": False,
@@ -1092,7 +1109,7 @@ class FastTestManager:
                 probe_configuration=configuration, backend_model=facts,
             )
 
-        return verify_backend(model, start, attempt.require_not_cancelled)
+        return verify_backend(model, start, attempt.require_not_cancelled, initial_test_error=attempt.initial_test_error)
 
     def _bootstrap_gradle(self, attempt: TestAttempt) -> _FastTestProject:
         attempt.require_not_cancelled()
@@ -1155,7 +1172,7 @@ class FastTestManager:
         model = remember_choice(model, build_jdk.home, choice)
         from .gradle_upstreams import prepare_upstreams
         model = prepare_upstreams(model, build_jdk.home, execute)
-        result = verify_backend(model, start, attempt.require_not_cancelled)
+        result = verify_backend(model, start, attempt.require_not_cancelled, initial_test_error=attempt.initial_test_error)
         shutil.rmtree(session_root, ignore_errors=True)
         with self._lock:
             self._pending_roots.discard(session_root)

@@ -80,12 +80,16 @@ def fallback_reason(model):
     return UNAVAILABLE if temporary_fallback(model) else JDT_FAILED
 
 
-def verify_backend(model, start, check_cancelled):
+def verify_backend(model, start, check_cancelled, *, initial_test_error=None):
     """Retry cold JDT diagnostics once. A missing managed agent is retryable, not sticky."""
     if not model or not model.get("modules"):
+        if initial_test_error:
+            raise initial_test_error
         return start(model)
     system = model["backendSystem"]
     try:
+        if initial_test_error:
+            raise initial_test_error
         return start(model)
     except RuntimeError as first:
         code = getattr(first, "error_code", "")
@@ -93,7 +97,7 @@ def verify_backend(model, start, check_cancelled):
         cold_failure = code in {"JDT_FULL_COMPILE_FAILED", "JDT_TEST_FULL_COMPILE_FAILED", "JDT_STARTUP_COMPILE_FAILED"}
         if code == "LOMBOK_JDT_INCOMPATIBLE":
             cold_failure = bool(context.get("lombok") or model.get("retryLombokSetup"))
-        if code != UNAVAILABLE and (model.get("verifiedBackend") or not cold_failure):
+        if code != UNAVAILABLE and (not cold_failure or (model.get("verifiedBackend") and not initial_test_error)):
             raise
         check_cancelled()
         logger.info("%s.backend.retry scope=%s reason=%s jdt_error=%s",

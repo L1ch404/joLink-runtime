@@ -71,6 +71,7 @@ def test_compile_reuse_and_runtime_isolation(tmp_path, system):
                 assert log.read_text().count("jdt.build.started") == builds
                 failed = await compile_only("test")
                 assert not failed["ok"] and "missing" in str(failed["diagnostics"]), failed
+                assert "backend.retry" not in log.read_text()
                 assert (await compile_only())["ok"]
                 assert not (await call_workflow(session, "java_run_tests", tests))["ok"]
                 test.write_text(original)
@@ -257,4 +258,46 @@ test.enabled = false
                 assert run["passed"] and run["test_task"] == ":two" and run["compiled"] == 1, run
                 assert (await call_workflow(session, "java_compile", args))["compiled"] == 0
 
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize("system", ["maven", "gradle"])
+@pytest.mark.parametrize("reopen", [False, True])
+def test_first_attached_test_graph_is_verified_once(tmp_path, system, reopen):
+    env = environment(tmp_path)
+    root, _, config, _, _ = project_fixture(tmp_path, system, False)
+    config.write_text(config.read_text().replace(">8</maven.compiler.", ">17</maven.compiler.").replace("='8'", "='17'"))
+    test = root / "src/test/java/example/ReadyTest.java"
+    # javac accepts target typing of this raw implementation; ECJ 3.46
+    # infers List<Raw> instead of the requested List<Item<?>>.
+    test.write_text("""package example;
+import java.util.List;
+public class ReadyTest {
+  interface Item<T> {}
+  static final class Raw implements Item {}
+  static void accept(List<Item<?>> values) { org.junit.Assert.assertEquals(2, values.size()); }
+  @org.junit.Test public void check() {
+    var x = new Raw();
+    var y = new Raw();
+    accept(List.of(x, y));
+  }
+}""")
+    args = {"project_path": str(root)}
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            async def run(session):
+                return await call_workflow(session, "java_run_tests", dict(args, tests=["example.ReadyTest"]))
+            async with open_mcp_session(log, environment=env) as session:
+                main = await call_workflow(session, "java_compile", args)
+                assert main["ok"] and main["environment"]["backend"] == "jdt", main
+                if not reopen:
+                    first = await run(session)
+                    assert first.get("passed"), first
+            async with open_mcp_session(log, environment=env) as session:
+                result = await run(session)
+                assert result.get("passed") and result["tests"] == 1, result
+                assert result["environment"]["backend"] == system + "_native", result
+                assert (await run(session))["compiled"] == 0
+                assert (tmp_path / "mcp.log").read_text().count("backend.retry") == 1
     anyio.run(scenario)

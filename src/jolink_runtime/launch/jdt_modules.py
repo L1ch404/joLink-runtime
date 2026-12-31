@@ -107,6 +107,7 @@ class ModuleCompileSession(PersistentJdtCompileSession):
         self.split_tests = split_tests
         self.main_only = False
         self.tests_pending = False
+        self.tests_built = False
         self.refresh_runtime_inputs(modules if runtime_modules is None else runtime_modules)
         self.target_name = module_name(target_module)
         self.private_project = self.root / "workspace"
@@ -190,6 +191,7 @@ class ModuleCompileSession(PersistentJdtCompileSession):
                 del self._source_map[source]
                 self._source_stamps.pop(source, None)
         self.tests_pending = True
+        self.tests_built = False
 
     def attach_tests(self, options):
         """Main inputs match. Add or replace only the test projects in this Worker."""
@@ -234,6 +236,8 @@ class ModuleCompileSession(PersistentJdtCompileSession):
         # not the workspace identity or the source index.
         selected = self._main_projects if self.main_only else None
         self.tests_pending = selected is not None and len(selected) < len(self.projects)
+        if selected is None:
+            self.tests_built = True
         if self.stages:
             return self.stages.build(client, kind, touched_sources, super()._build_frame,
                                      selected=selected)
