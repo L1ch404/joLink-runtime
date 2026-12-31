@@ -88,7 +88,7 @@ class MergedTestModule:
 
 
 def module_runtime(compiler, classpath, *, resources=(), tests=False, enabled=True, test_access=True,
-                   runtime_name=None, runtime_module_path=None):
+                   test_path=None, runtime_name=None, runtime_module_path=None):
     entries = tuple(dict.fromkeys(Path(p) for p in classpath))
     if not enabled:
         return ModuleRuntime(None, entries)
@@ -143,7 +143,14 @@ def module_runtime(compiler, classpath, *, resources=(), tests=False, enabled=Tr
     for owner, paths in patches.items():
         arguments.extend(("--patch-module", owner + "=" + os.pathsep.join(str(p) for p in dict.fromkeys(paths))))
     if tests and test_access:
-        arguments.extend(("--add-modules", "ALL-MODULE-PATH" if test_name else name))
+        # Surefire resolves all modules on its selected path, including the
+        # optional dependencies of the production graph used only by tests.
+        arguments.extend(("--add-modules", "ALL-MODULE-PATH" if test_name or test_path else name))
+        # Mirror Surefire's access for the unnamed provider and for named
+        # test engines. Never change the production JVM or compiler options.
+        for export in (test_path or {}).get("qualifiedExports", ()):
+            arguments.extend(("--add-exports", export + "=ALL-UNNAMED"))
+        open_to = ",".join(["ALL-UNNAMED", *(test_path or {}).get("resolvedModules", ())])
         for key, scope in scopes.items():
             owner = metadata.get(key, {}).get("patched_module_name")
             if not owner:
@@ -154,7 +161,7 @@ def module_runtime(compiler, classpath, *, resources=(), tests=False, enabled=Tr
                         {p.parent.relative_to(source_root).as_posix().replace("/", ".")
                          for p in compiler._source_map.values() if p.is_relative_to(source_root)})
             for package in sorted(packages - {"."}):
-                arguments.extend(("--add-opens", owner + "/" + package + "=ALL-UNNAMED"))
+                arguments.extend(("--add-opens", owner + "/" + package + "=" + open_to))
     return ModuleRuntime(name, cp, module_path, tuple(arguments), bool(test_name and test_name == main_name))
 
 

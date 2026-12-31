@@ -51,6 +51,9 @@ final class ModuleConfiguration {
         File active = descriptor == null ? patch : descriptor;
         String name = null;
         List<String> modulepath = new ArrayList<>();
+        Set<String> reads = new LinkedHashSet<>();
+        Set<String> qualified = new LinkedHashSet<>();
+        Set<String> resolved = new LinkedHashSet<>();
         if (active != null && scope.execution != null) {
             ClassLoader loader = plugins.getPluginRealm(session, scope.execution.getMojoDescriptor().getPluginDescriptor());
             Class<?> managerType = loader.loadClass("org.codehaus.plexus.languages.java.jpms.LocationManager");
@@ -100,14 +103,42 @@ final class ModuleConfiguration {
             for (File file : selected) selectedPaths.add(file.getCanonicalPath());
             for (String module : required) if (projectOutputs.containsKey(module)) selectedPaths.add(projectOutputs.get(module).getPath());
             for (String path : classpath) if (selectedPaths.contains(new File(path).getCanonicalPath())) modulepath.add(new File(path).getCanonicalPath());
+            if (patch != null) {
+                // javac's ALL-UNNAMED test patch can also read modules already
+                // resolved through indirect requires. JDT needs explicit edges.
+                // Do not widen production reads or export internal packages.
+                reads.add(name + "=ALL-UNNAMED");
+                Map<File, ?> descriptors = (Map<File, ?>) result.getClass().getMethod("getPathElements").invoke(result);
+                for (File entry : selected)
+                    addModule(descriptors.get(entry), resolved, qualified);
+                for (String module : required)
+                    addModule(projectDescriptors.get(module), resolved, qualified);
+                resolved.remove(name);
+                for (String module : resolved) reads.add(name + "=" + module);
+            }
         }
         ExportBuildWorldMojo.field(out, "moduleName", descriptor == null ? null : name, false);
         ExportBuildWorldMojo.field(out, "moduleDescriptor", descriptor == null ? null : descriptor.getCanonicalPath(), true);
         ExportBuildWorldMojo.field(out, "patchModule", patch == null ? null : name, true);
         ExportBuildWorldMojo.stringList(out, "modulePath", modulepath, true);
-        ExportBuildWorldMojo.stringList(out, "addReads", patch == null ? Collections.emptyList() : Collections.singletonList(name + "=ALL-UNNAMED"), true);
+        if (patch != null) {
+            ExportBuildWorldMojo.stringList(out, "resolvedModules", new ArrayList<>(resolved), true);
+            ExportBuildWorldMojo.stringList(out, "qualifiedExports", new ArrayList<>(qualified), true);
+        }
+        ExportBuildWorldMojo.stringList(out, "addReads", new ArrayList<>(reads), true);
         out.append('}');
         return descriptor == null ? null : name;
+    }
+
+    private static void addModule(Object info, Set<String> resolved, Set<String> qualified) throws Exception {
+        if (info == null) return;
+        String module = (String) info.getClass().getMethod("name").invoke(info);
+        if (!resolved.add(module)) return;
+        for (Object export : (Set<?>) info.getClass().getMethod("exports").invoke(info)) {
+            Set<?> targets = (Set<?>) export.getClass().getMethod("targets").invoke(export);
+            if (targets != null && !targets.isEmpty())
+                qualified.add(module + "/" + export.getClass().getMethod("source").invoke(export));
+        }
     }
 
     private static Object parsed(Object manager, File descriptor) throws Exception {

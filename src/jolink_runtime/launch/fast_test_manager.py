@@ -1544,6 +1544,10 @@ class FastTestManager:
             *(workspace.build_root / ".mvn" / name for name in ("maven.config", "jvm.config", "extensions.xml")),
         )))
         executions = tuple(test_runtime.get("executions", ()))
+        patch = snapshot.get("jpms", {}).get("test", {})
+        if patch.get("patchModule"):
+            executions = tuple(dict(e, resolvedModules=patch.get("resolvedModules", ()),
+                                    qualifiedExports=patch.get("qualifiedExports", ())) for e in executions)
         configuration_inputs += tuple(Path(path) for execution in executions for path in execution.get("configurationFiles", ()))
         world = JavaTestBuildWorld(
             build_system="maven",

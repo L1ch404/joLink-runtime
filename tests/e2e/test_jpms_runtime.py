@@ -735,3 +735,31 @@ def test_method_only_edit_after_reopen_is_incremental(tmp_path, reactor):
         (tmp_path / "post-reopen-method-edit.json").write_text(json.dumps(observations, indent=2))
 
     anyio.run(scenario)
+
+
+def test_patch_reads_resolved_static_dependency_of_upstream(tmp_path):
+    from java_support import call_workflow
+    project, app, _, test, _, java, env = _fixture(tmp_path, "maven", True, True)
+    dependency = ("<dependency><groupId>org.apiguardian</groupId><artifactId>apiguardian-api</artifactId>"
+                  "<version>1.1.2</version><scope>{}</scope></dependency>")
+    lib = project / "lib"
+    descriptor = lib / "src/main/java/module-info.java"
+    descriptor.write_text(descriptor.read_text().replace("exports library;", "exports library; requires static org.apiguardian.api;"))
+    pom = lib / "pom.xml"
+    pom.write_text(pom.read_text().replace("</project>", "<dependencies>" + dependency.format("provided") + "</dependencies></project>"))
+    pom = app / "pom.xml"
+    pom.write_text(pom.read_text().replace("</dependencies>", dependency.format("test") + "</dependencies>"))
+    test.write_text(test.read_text().replace("public class ModuleTest", "import org.apiguardian.api.API; public class ModuleTest")
+                    .replace("@org.junit.Test", "@API(status=API.Status.STABLE) @org.junit.Test"))
+    oracle = tmp_path / "oracle"
+    shutil.copytree(project, oracle)
+    _native(_native_command(oracle, "maven"), oracle, env, tmp_path / "native.log")
+
+    async def scenario():
+        with (tmp_path / "probe.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                args = dict(project_path=str(app), tests=["example.ModuleTest"])
+                result = await call_workflow(session, "java_run_tests", args)
+                assert result.get("passed") and result["environment"]["backend"] == "jdt", result
+                assert (await call_workflow(session, "java_run_tests", args))["compiled"] == 0
+    anyio.run(scenario)

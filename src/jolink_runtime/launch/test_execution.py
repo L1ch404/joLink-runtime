@@ -348,7 +348,8 @@ def run_test_executions(runner, project, attempt, directory):
         automatic = (execution or {}).get("useModulePath", getattr(project, "test_use_module_path", False))
         explicit = any(arg.partition("=")[0] in {"--module-path", "-p", "--patch-module"} for arg in arguments)
         modular = module_runtime(project.compiler, classpath, tests=True,
-                                 enabled=automatic or explicit, test_access=automatic)
+                                 enabled=automatic or explicit, test_access=automatic,
+                                 test_path=execution if automatic and not explicit else None)
         if modular.name or explicit:
             arguments, module_path = module_vm_arguments(arguments, modular, project.compiler,
                 directory=options.get("working_directory", project.test_working_directory), outputs=post_outputs)

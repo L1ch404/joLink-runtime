@@ -29,6 +29,12 @@ def test_named_tests_share_module_paths_and_patch_resources(tmp_path):
     assert plan.name == "demo.app"
     assert plan.module_path == (output["main"], output["lib"])
     assert plan.classpath == (junit,)
+    assert "ALL-MODULE-PATH" not in plan.arguments
+    maven = module_runtime(compiler, entries, tests=True, test_path={'resolvedModules': ['demo.lib'], 'qualifiedExports': ['demo.lib/internal']})
+    assert "ALL-MODULE-PATH" in maven.arguments
+    assert "demo.lib/internal=ALL-UNNAMED" in maven.arguments
+    assert "demo.app/example.tests=ALL-UNNAMED,demo.lib" in maven.arguments
+    assert maven.classpath == plan.classpath and maven.module_path == plan.module_path
     assert "demo.app=ALL-UNNAMED" in plan.arguments
     assert "demo.app/example.tests=ALL-UNNAMED" in plan.arguments
     patch = next(arg for arg in plan.arguments if arg.startswith("demo.app=") and str(output["test"]) in arg)
