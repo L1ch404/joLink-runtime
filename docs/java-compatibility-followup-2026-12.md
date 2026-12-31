@@ -1,8 +1,25 @@
 # joLink 兼容性跟进 · 2026 年 12 月
 
-更新：2026-12-30。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
+更新：2026-12-31。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
 
 长期处理方法与执行顺序见[Java 构建兼容性方案](java-build-compatibility-strategy.zh-CN.md)。本页保留具体项目、复现证据和未解决项。
+
+## 12 月 31 日：Native Seed 暂缓产品化
+
+[POC 4 实测与重启条件](jdt-native-seed-poc.zh-CN.md#poc4-decision)：5 个已知项目通过；陌生项目中自然走原生且主编译成功的 3 项均未接管。保留实验，不把 Seed 作为解决下列产品问题的前提。
+
+- **主编译差异**：Javalin、Mockito、JCTools、HikariCP 的独立原生编译通过，joLink 主编译分别出现包解析、缺少 `producer-0.json`、构建工具准备和 `testCompile.compilerArgs` 问题。两条路径缓存起点不同，先按同一环境复核，尚未确定根因。
+- **选测顺序差异**：Gestalt `f4fb49a7` 的 `GestaltBuilderTest` 直接选测走 Gradle 原生，35/35 通过；同一会话先用 JDT 编译 main 再选测，报 `JDT_TEST_COMPILE_FAILED`。历史 15 项直接选测为 13 项通过、Mybatis-Spring 测试失败、Javalin 模块歧义未执行。
+
+<a id="u35"></a>
+
+## 12 月 30 日：U35 · 浮点编译期常量正负零变化未补编调用方（已复现，未修）
+
+基线 `7a72b52`，macOS arm64，JDK 17 构建、release 11、JDT 3.46。由 [Native Seed POC 3](jdt-native-seed-poc.zh-CN.md) 暴露，**普通 JDT 路径不使用 Seed 也可复现**。
+
+- 两个独立文件：`Owner` 声明 `public static final double ZERO = 0.0;`，`Reader` 输出 `1.0 / Owner.ZERO`。在含另外两个辅助类的样本里，真实 MCP 首次 `java_compile` 编 4 个文件，输出 `Infinity`。
+- 只把常量改成 `-0.0`，第二次编译成功、编 1 个文件。新 JVM 直接读取该工作区产物仍输出 `Infinity`；独立干净 Maven 编译输出 `-Infinity`。不涉及已启动应用、HotSwap 或旧进程。
+- JDT `ClassFileReader.hasStructuralFieldChanges` 以 `!=` 比较浮点常量，正负零相等，未触发调用方补编。即便补入原生类型引用，本例仍失败。验收需覆盖两个方向、float/double、下游测试与应用的实际数值及重开复用。此轮只实测了 double 正零变负零。
 
 <a id="u34"></a>
 
