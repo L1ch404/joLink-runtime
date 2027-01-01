@@ -53,6 +53,10 @@ def test_main_descriptor_uses_post_processing_for_launch_and_test(tmp_path, test
 
 @pytest.mark.parametrize(("kinds", "detached"), [
     (["intermediate", "intermediate", "test-tree"], True),
+    (["staged-copy", "intermediate", "test-tree"], True),
+    (["test-main-tree", "staged-copy"], True),
+    (["staged-copy"], False),
+    (["test-main-tree", "intermediate"], False),
     (["test-compiler", "descriptors"], True),
     (["test-compiler", "cleanup"], True),
     (["test-compiler", "cleanup", "check"], True),

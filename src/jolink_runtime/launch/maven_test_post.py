@@ -109,6 +109,11 @@ class MavenTestPost:
                 (compiler.private_project / (name + "_test") / "precompiled" if before else self.root / name / "classes")
             for name, m in self.tasks.items() if {"test-tree", "test-compiler", "test-processor"}.intersection(m["post_test_kinds"])
         }
+        # A copy made after test compilation can target classes rather than
+        # test-classes. Only the test JVM may see that version of main.
+        for name, m in self.tasks.items():
+            if "test-main-tree" in m["post_test_kinds"]:
+                self.test_outputs[compiler.private_project / name / "bin"] = self.root / name / "main"
         # A check can inspect bytecode but must not replace the runner's classes.
         self.reads_bytecode = bool(self.test_outputs) or "check" in self.kinds
         self.descriptors = {name: self.root / name / "main-resources" for name, m in self.tasks.items()
@@ -160,7 +165,7 @@ class MavenTestPost:
     def for_compile_scope(self, scope):
         if scope == "main":
             return self.main_only and "main-processor" in self.kinds
-        return bool(self.kinds.intersection({"test-compiler", "check", "test-processor", "main-processor"}))
+        return bool(self.kinds.intersection({"test-compiler", "check", "test-processor", "main-processor", "test-main-tree"}))
 
     def _signature(self, relative):
         if relative.endswith(".class"):
@@ -357,6 +362,14 @@ class MavenTestPost:
             self._publish(directory / name, name, module)
 
     def _publish(self, build, name, module):
+        if "test-main-tree" in module["post_test_kinds"]:
+            main = build / Path(module["output_directory"]).relative_to(module["build_directory"])
+            dest = self.test_outputs[self.compiler.private_project / name / "bin"]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                shutil.rmtree(dest)
+            main.rename(dest)
+            return
         if name in self.descriptors:
             # Publish metadata only. JDT still owns every class on the runtime path.
             main = build / Path(module["output_directory"]).relative_to(module["build_directory"])
@@ -408,7 +421,8 @@ class MavenTestPost:
         result = [*self.descriptors.values(), *entries]
         if self.test_outputs:
             # The staged tree already contains the module's prepared resources.
-            roots = {Path(r) for module in self.tasks.values() for r in module["test_resource_roots"]}
+            key = "resource_roots" if "test-main-tree" in self.kinds else "test_resource_roots"
+            roots = {Path(r) for module in self.tasks.values() for r in module[key]}
             return tuple(p for p in result if p not in roots)
         for name, path in self.resources.items():
             module = self.tasks[name]

@@ -168,11 +168,13 @@ def attach_maven_native(modules, *, target, build_root, maven_argv, settings, lo
     before = "before-language-compiler"
     metadata = {"types", "descriptors", "plugin-descriptor", "cleanup", "check", before,
                 "main-processor", "test-processor"}
-    test_tree = kinds <= metadata | {"intermediate", "test-tree", "test-compiler"} and all(
+    test_tree = kinds <= metadata | {"intermediate", "staged-copy", "test-tree", "test-compiler"} and all(
         [k for k in m.get("post_test_kinds", ()) if k not in metadata][-1:]
         in ([], ["test-tree"], ["test-compiler"]) for m in post
     )
-    if (not native and kinds and (kinds == {"archive"} or test_tree)
+    main_copy = kinds <= {"test-main-tree", "staged-copy"} and all(
+        "test-main-tree" in m.get("post_test_kinds", ()) for m in post)
+    if (not native and kinds and (kinds == {"archive"} or test_tree or main_copy)
             and all(len(m.get("post_test_kinds", ())) == len(m["post_test_executions"]) for m in post)):
         selected = next(m for m in modules if Path(m["module_root"]) == target)
         for m in post:

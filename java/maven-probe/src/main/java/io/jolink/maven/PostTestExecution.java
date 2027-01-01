@@ -59,7 +59,8 @@ final class PostTestExecution {
                 Path dir = new File(value.toString()).getCanonicalFile().toPath();
                 if ("org.apache.maven.plugins:maven-resources-plugin:copy-resources".equals(goal)) {
                     if (dir.startsWith(tests)) return "test-tree";
-                    if (!dir.equals(build)) return "intermediate";
+                    if (dir.startsWith(main)) return "test-main-tree";
+                    if (!dir.equals(build)) return "staged-copy";
                 }
                 if (config.getChild("injar") != null && config.getChild("outjar") != null
                         && inDirectory(config.getChild("injar"), evaluator, dir)

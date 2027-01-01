@@ -13,6 +13,87 @@ from test_fast_test_scopes import environment
 
 
 @pytest.mark.mcp_java_e2e
+def test_test_phase_copy_to_main_is_only_visible_to_tests(tmp_path):
+    from urllib.request import urlopen
+    from test_build_configuration_mcp import project_fixture
+    from test_java_compile import environment as build_environment
+
+    env = build_environment(tmp_path)
+    root, _, pom, app, port = project_fixture(tmp_path, "maven", False)
+    pom.write_text(pom.read_text().replace("</plugins>", """
+<plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version><executions>
+<execution><id>stash</id><phase>test-compile</phase><goals><goal>copy-resources</goal></goals>
+<configuration><outputDirectory>${project.build.directory}/intermediate</outputDirectory>
+<resources><resource><directory>extra</directory></resource></resources></configuration></execution>
+<execution><id>publish</id><phase>process-test-classes</phase><goals><goal>copy-resources</goal></goals>
+<configuration><outputDirectory>${project.build.outputDirectory}</outputDirectory>
+<resources><resource><directory>${project.build.directory}/intermediate</directory></resource></resources>
+</configuration></execution></executions></plugin></plugins>"""))
+    extra = root / "extra" / "extra.txt"
+    extra.parent.mkdir()
+    extra.write_text("X")
+    app.write_text(app.read_text().replace("return Character.toString((char)s.read());", """
+       try (java.io.InputStream in=App.class.getResourceAsStream("/extra.txt")) {
+        return ""+(char)s.read()+(in==null?"":Character.toString((char)in.read())); }"""))
+    expected = root / "expected.txt"
+    expected.write_text("AX")
+    test = root / "src/test/java/example/ReadyTest.java"
+    test.write_text(test.read_text().replace('System.getProperty("expected")',
+                    'new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("expected.txt")),"UTF-8")'))
+    native = tmp_path / "native"
+    shutil.copytree(root, native)
+    subprocess.run(["mvn", "-B", "-ntp", "-Dtest=ReadyTest", "test"], cwd=native, env=env, check=True)
+    assert (native / "target/classes/extra.txt").read_text() == "X"
+
+    def http():
+        with urlopen(f"http://127.0.0.1:{port}", timeout=5) as response:
+            return response.read().decode()
+
+    async def scenario():
+        with temporary_stderr() as log:
+            for reopen in (False, True):
+                async with open_mcp_session(log, environment=env) as session:
+                    async def call(tool, **options):
+                        result = await call_workflow(session, tool, dict(project_path=str(root), **options))
+                        assert result.get("ok"), result
+                        return result
+
+                    async def check(changed):
+                        r = await call("java_run_tests", tests=["example.ReadyTest"])
+                        assert r["passed"] and r["environment"]["backend"] == "jdt", r
+                        assert ("post_test" in r.get("timing_ms", {})) == changed, r
+                        assert not (root / "target/classes/extra.txt").exists()
+
+                    await check(not reopen)
+                    await check(False)
+                    if reopen:
+                        continue
+                    try:
+                        await call("java_start_app", main_class="example.App", ready_port=port,
+                                   launch_options={"jdwp_port": reserve_local_port()})
+                        assert http() == "A"
+                        extra.write_text("Y")
+                        expected.write_text("AY")
+                        await check(True)
+                        extra.unlink()
+                        expected.write_text("A")
+                        await check(True)
+                        assert http() == "A"
+                        app.write_text(app.read_text().replace("(char)s.read()", "(char)(s.read()+1)"))
+                        expected.write_text("B")
+                        assert (await call("java_compile"))["compiled"] == 1
+                        await check(True)
+                        assert http() == "A"
+                        for tool in ("java_apply_changes", "java_restart_app"):
+                            assert (await call(tool))["compiled"] == 0
+                            assert http() == "B"
+                    finally:
+                        await call("java_stop_app")
+
+    anyio.run(scenario)
+
+
+@pytest.mark.mcp_java_e2e
 def test_packaged_test_classes_follow_java_and_resource_changes(tmp_path):
     env = environment(tmp_path, java11=True)
     project = tmp_path / "project"
