@@ -151,10 +151,14 @@ final class SourcePathFiler implements Filer {
             // IdeFilerImpl returns a handle even for a missing file. An existing
             // JDT output (including a processor's own resource) always wins.
             output = delegate.getResource(location, pkg, relativeName);
+            if (location != StandardLocation.CLASS_OUTPUT && location != StandardLocation.SOURCE_OUTPUT) return output;
+            URI uri = output.toUri();
+            if (uri == null || !"file".equals(uri.getScheme()) || !Files.notExists(Paths.get(uri))) return output;
+            // Match javac: getResource returns a handle; opening a missing
+            // output raises NoSuchFileException, not a generic Eclipse IOException.
+            output = new SourceFile(Paths.get(uri), charset);
             if (location != StandardLocation.CLASS_OUTPUT || paths.outputs.isEmpty()
                     || relativeName.toString().endsWith(".class") || pkg.toString().contains("/")) return output;
-            URI uri = output.toUri();
-            if (uri == null || !"file".equals(uri.getScheme()) || Files.exists(Paths.get(uri))) return output;
         }
         String packageName = Objects.requireNonNull(pkg, "Package").toString();
         String name = Objects.requireNonNull(relativeName, "Relative name").toString();

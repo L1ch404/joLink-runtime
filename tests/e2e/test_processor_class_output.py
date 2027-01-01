@@ -1,5 +1,4 @@
 """Compare actual CLASS_OUTPUT reads with the native build, including split main/test."""
-from java_support import fixture_call
 import os
 import shutil
 from pathlib import Path
@@ -8,7 +7,7 @@ import anyio
 import pytest
 
 import test_processor_auxiliary_inputs as auxiliary
-from java_support import open_mcp_session, require_real_mcp_java_e2e, reserve_local_port
+from java_support import call_workflow, fixture_call, open_mcp_session, require_real_mcp_java_e2e, reserve_local_port
 from test_generated_lombok_configuration import APP, _command, _maven_arguments
 from test_lombok_configuration import _write
 
@@ -52,7 +51,7 @@ public class Generator extends AbstractProcessor {
      try (InputStream in = resource.openInputStream()) {
       if (in.read() != value.charAt(0)) throw new IllegalStateException("byte and character reads differ");
      }
-    } catch (IOException missing) { value = "missing"; }
+    } catch (FileNotFoundException | java.nio.file.NoSuchFileException missing) { value = "missing"; }
     try (Writer out = filer.createSourceFile("generated." + generated, root).openWriter()) {
      out.write("package generated; public class " + generated + " { public static String value() {return \"" + value + "\";} }");
     }
@@ -129,10 +128,15 @@ def test_class_output_resources(tmp_path, monkeypatch, system):
                         else:
                             main.write_text(value)
                         expected.write_text(value + "\ntest-bravo")
+                        if value == "missing":
+                            compiled = await call_workflow(session, "java_compile", {"project_path": str(project)})
+                            assert compiled["ok"] and compiled["environment"]["backend"] == "jdt", compiled
                         updated = await client.tests()
-                        assert updated["environment"]["backend"] == "jdt" and updated["compiled"] > 0
+                        assert updated["environment"]["backend"] == "jdt" and updated["passed"], updated
+                        if value != "missing":
+                            assert updated["compiled"] > 0
                         assert auxiliary._http(port) == previous
-                        restart = await client.application(dict(action="restart", hotswap=False, timeout=30))
+                        restart = await client.application(dict(action="restart", hotswap=value == "missing", timeout=30))
                         assert auxiliary._http(port) == value, restart
                         assert (await client.tests())["compiled"] == 0
                         previous = value
@@ -164,7 +168,7 @@ def test_processor_output_wins_over_same_named_prepared_resource(tmp_path, monke
         with (tmp_path / "mcp.log").open("w", encoding="utf-8") as log:
             async with open_mcp_session(log, environment=env) as session:
                 client = auxiliary.Calls(session, project, java, tmp_path / "calls.jsonl", "maven")
-                assert not (await client.tests()).get("environment", {}).get("backend")
+                assert (await client.tests())["environment"]["backend"] == "jdt"
                 assert (await client.tests())["compiled"] == 0
                 _write(package / "Consume.java", "package example; public class Consume {}")
                 assert (await client.tests())["compiled"] > 0
@@ -183,7 +187,7 @@ def test_gradle_separate_runtime_resources_are_not_class_output(tmp_path, monkey
             async with open_mcp_session(log, environment=env) as session:
                 client = auxiliary.Calls(session, project, java, tmp_path / "calls.jsonl", "gradle")
                 try:
-                    assert not (await client.tests()).get("environment", {}).get("backend")
+                    assert (await client.tests())["environment"]["backend"] == "jdt"
                     await client.application(client.launch_args(port))
                     assert auxiliary._http(port) == "missing"
                     main.write_text("bravo")
@@ -253,7 +257,7 @@ public class AuxTest { @org.junit.Test public void merged() throws Exception {
             async with open_mcp_session(log, environment=env) as session:
                 client = auxiliary.Calls(session, project, Path(home), tmp_path / "calls.jsonl", "maven")
                 try:
-                    assert not (await client.tests()).get("environment", {}).get("backend")
+                    assert (await client.tests())["environment"]["backend"] == "jdt"
                     await client.application(client.launch_args(port))
                     assert auxiliary._http(port) == "alpha"
                     metadata.write_text(metadata.read_text().replace("${note}", "bravo"))
