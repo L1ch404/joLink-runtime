@@ -102,7 +102,9 @@ final class CompilerExecutions {
             boolean tests = Boolean.parseBoolean(project.getProperties().getProperty("jolink.probe.testSourcesRequired", "true"));
             List<Object> tasks = Collections.singletonList(new LifecycleTask(tests ? "test-compile" : "compile"));
             ToolchainManager toolchains = session.getContainer().lookup(ToolchainManager.class);
-            for (MojoExecution execution : plans.calculateExecutionPlan(session, project, tasks, false).getMojoExecutions()) {
+            List<MojoExecution> lifecycle = plans.calculateExecutionPlan(session, project, tasks, false).getMojoExecutions();
+            boolean finalCompile = SourcePreparation.hasMainCompile(lifecycle);
+            for (MojoExecution execution : lifecycle) {
                 if ("org.apache.maven.plugins".equals(execution.getGroupId())
                         && "maven-toolchains-plugin".equals(execution.getArtifactId())
                         && ("toolchain".equals(execution.getGoal()) || "select-jdk-toolchain".equals(execution.getGoal()))) {
@@ -145,6 +147,12 @@ final class CompilerExecutions {
                     }
                 }
                 String parameter = "compile".equals(goal) ? "generatedSourcesDirectory" : "generatedTestSourcesDirectory";
+                if (finalCompile && "compile".equals(goal) && SourcePreparation.beforeMain(execution.getLifecyclePhase())) {
+                    // This producer runs before the final roots even exist. Its filters
+                    // are not the final compiler's. Keep it in the source-mutation check.
+                    result.main.configurations.add(selected);
+                    continue;
+                }
                 Xpp3Dom node = execution.getConfiguration().getChild(parameter);
                 File generated = null;
                 if (node != null) {
@@ -210,7 +218,7 @@ final class CompilerExecutions {
         }
     }
 
-    private static List<String> sourceRoots(MojoExecution execution, PluginParameterExpressionEvaluator evaluator,
+    static List<String> sourceRoots(MojoExecution execution, PluginParameterExpressionEvaluator evaluator,
             List<String> defaults) throws Exception {
         Xpp3Dom roots = execution.getConfiguration().getChild("compileSourceRoots");
         if (roots == null || roots.getChildCount() == 0 && roots.getValue() == null)

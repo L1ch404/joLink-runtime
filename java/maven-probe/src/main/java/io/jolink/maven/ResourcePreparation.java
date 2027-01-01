@@ -32,6 +32,20 @@ final class ResourcePreparation implements AutoCloseable {
     private final List<Path> compilerScratch = new ArrayList<>();
     private String consumer = "";
     void addSelection(Resource selection) { resourceSets.add(selection); }
+
+    void compilerSources(MavenProject project, MojoExecution execution,
+                         PluginParameterExpressionEvaluator evaluator) throws Exception {
+        Xpp3Dom config = execution.getConfiguration();
+        List<String> includes = patterns(config.getChild("includes"), evaluator);
+        List<String> excludes = patterns(config.getChild("excludes"), evaluator);
+        for (String root : CompilerExecutions.sourceRoots(execution, evaluator, project.getCompileSourceRoots())) {
+            Resource selection = new Resource();
+            selection.setDirectory(root);
+            selection.setIncludes(includes.isEmpty() ? Collections.singletonList("**/*.java") : includes);
+            selection.setExcludes(excludes);
+            addSelection(selection);
+        }
+    }
     void separateConsumerOutputs() {
         consumer = "\n" + System.getProperty("jolink.probe.scope", "test");
     }

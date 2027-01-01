@@ -68,9 +68,27 @@ final class SourcePreparation {
             List<Object> tasks = Collections.singletonList(new LifecycleTask(front != null ? "prepare-package" :
                     tests ? "process-test-classes" : plugin ? "process-classes" : "compile"));
             boolean compiledMain = false, compiledTests = false;
-            for (MojoExecution execution : plans.calculateExecutionPlan(session, project, tasks, false).getMojoExecutions()) {
+            List<MojoExecution> lifecycle = plans.calculateExecutionPlan(session, project, tasks, false).getMojoExecutions();
+            boolean finalCompile = hasMainCompile(lifecycle);
+            for (MojoExecution execution : lifecycle) {
                 String phase = execution.getLifecyclePhase();
                 if (NativeCompilation.compilerGoal(execution, "compile")) {
+                    // A pre-compile execution can build the program which the
+                    // following generator runs. Its inputs are the roots known
+                    // at this point, before any later source registrations.
+                    if (finalCompile && MAIN.contains(phase)) {
+                        plans.setupMojoExecution(session, project, execution);
+                        PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, execution);
+                        if (mapping.skipReason(session, project, execution) != null) continue;
+                        if (!execution.getForkedExecutions().isEmpty())
+                            throw new MojoExecutionException("Cannot prepare a forked compiler lifecycle");
+                        resources.compilerSources(project, execution, evaluator);
+                        String id = execution.getGroupId() + ":" + execution.getArtifactId() + ":compile@" + execution.getExecutionId();
+                        log.info("joLink source preparation: " + id + " (" + phase + ")");
+                        plugins.executeMojo(session, execution);
+                        executions.add(id);
+                        continue;
+                    }
                     compiledMain = true;
                     continue;
                 }
@@ -229,6 +247,13 @@ final class SourcePreparation {
             session.setCurrentProject(previous);
         }
     }
+
+    static boolean hasMainCompile(List<MojoExecution> lifecycle) {
+        return lifecycle.stream().anyMatch(e -> "compile".equals(e.getLifecyclePhase())
+                && NativeCompilation.compilerGoal(e, "compile"));
+    }
+
+    static boolean beforeMain(String phase) { return MAIN.contains(phase); }
 
     private static boolean isDeclared(MavenProject project, MojoExecution execution) {
         for (Plugin plugin : project.getBuildPlugins()) {
