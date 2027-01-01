@@ -7,6 +7,36 @@ from jolink_runtime.launch.gradle_native_session import GradleNativeSession
 from jolink_runtime.launch.jdt_compile_session import JdtCompileError
 
 
+def test_selected_archive_must_be_reported_again_even_if_old_jar_still_exists(tmp_path):
+    project = tmp_path / "build"
+    project.mkdir()
+    (project / ("gradlew.bat" if os.name == "nt" else "gradlew")).touch()
+    old, current = project / "old.jar", project / "renamed.jar"
+    old.write_bytes(b"old")
+    current.write_bytes(b"new")
+    output = str(project / "classes")
+    model = {"module_root": str(project), "source_roots": [], "test_source_roots": [],
+             "output_directory": output, "test_output_directory": str(project / "test"),
+             "native_compile": {"build_root": str(project), "tasks": [":lib:publish"],
+                                "resource_inputs": [], "outputs": [output, str(old)],
+                                "archives": [str(old)], "archive_tasks": {":lib:publish": str(old)}}}
+    native = GradleNativeSession(tmp_path / "private", (model,), project, tmp_path / "jdk")
+    try:
+        def success(spec):
+            assert "-Djolink.gradle.archive.0=:lib:publish" in spec.argv
+            (native.root / "gradle-init/archive-0.txt").write_text(str(current))
+            return SimpleNamespace(succeeded=True)
+
+        native.start(run_operation=success)
+        private, = native.runtime_classpath((old,))
+        assert private.read_bytes() == b"new" and old.read_bytes() == b"old"
+        with pytest.raises(JdtCompileError, match=":lib:publish"):
+            native.start(run_operation=lambda _: SimpleNamespace(succeeded=True))
+        assert private.read_bytes() == b"new"
+    finally:
+        native.close()
+
+
 def test_native_command_uses_ancestor_wrapper_without_changing_build_root(tmp_path):
     wrapper = tmp_path / ("gradlew.bat" if os.name == "nt" else "gradlew")
     wrapper.touch()

@@ -12,7 +12,8 @@ from test_java_compile import environment
 
 
 @pytest.mark.mcp_java_e2e
-def test_custom_project_archive_keeps_its_bytes_and_refreshes(tmp_path):
+@pytest.mark.parametrize("dynamic_name", [False, True])
+def test_custom_project_archive_keeps_its_bytes_and_refreshes(tmp_path, dynamic_name):
     env = environment(tmp_path)
     root, _, config, _, port = project_fixture(tmp_path, "gradle", False)
     (root / "settings.gradle").write_text("rootProject.name='client'\ninclude 'producer'\n")
@@ -43,6 +44,14 @@ def custom = tasks.register('deliver', Jar) {
 artifacts { delivery custom }
 tasks.named('jar') { doLast { throw new GradleException("wrong producer") } }
 """)
+    if dynamic_name:
+        # A native consumer keeps the model across edits. Both archive names
+        # remain on disk: only the exact producer task knows which is current.
+        config.write_text(config.read_text() + '\ncompileJava.doLast { file("native").append("x") }\n')
+        gradle = producer / "build.gradle"
+        gradle.write_text(gradle.read_text().replace("archiveClassifier = 'special'",
+            "archiveFileName = 'delivery-' + file('data.txt').text.trim() + '.jar'"))
+    backend = "gradle_native" if dynamic_name else "jdt"
     test = root / "src/test/java/example/ReadyTest.java"
     original = test.read_text()
     app = root / "src/main/java/example/App.java"
@@ -65,12 +74,14 @@ tasks.named('jar') { doLast { throw new GradleException("wrong producer") } }
                         if test.read_text() != expected:
                             test.write_text(expected)
                         result = await call("java_run_tests", tests=["example.ReadyTest"])
-                        assert result.get("passed") and result["environment"]["backend"] == "jdt", result
+                        assert result.get("passed") and result["environment"]["backend"] == backend, result
                         return result
                     if not reopened:
                         first = await call("java_compile")
-                        assert first.get("ok") and first["environment"]["backend"] == "jdt", first
-                    assert (await check("A"))["compiled"] == (0 if reopened else 1)
+                        assert first.get("ok") and first["environment"]["backend"] == backend, first
+                    checked = await check("A")
+                    if reopened or not dynamic_name:
+                        assert checked["compiled"] == (0 if reopened else 1)
                     count = root / "deliveries"
                     assert count.read_text() == "x"
                     if not reopened:
@@ -84,12 +95,13 @@ tasks.named('jar') { doLast { throw new GradleException("wrong producer") } }
                         assert count.read_text() == "x"
                         payload.write_text("B")
                         await check("B")
+                        assert (await check("B"))["compiled"] == 0
                         assert count.read_text() == "xx"
                         with urlopen(f"http://127.0.0.1:{port}", timeout=5) as r:
                             assert r.read() == b"A"
                         for tool in ("java_apply_changes", "java_restart_app"):
                             updated = await call(tool)
-                            assert updated.get("ok") and updated["environment"]["backend"] == "jdt", updated
+                            assert updated.get("ok") and updated["environment"]["backend"] == backend, updated
                             with urlopen(f"http://127.0.0.1:{port}", timeout=5) as r:
                                 assert r.read() == b"B"
                         assert count.read_text() == "xx"

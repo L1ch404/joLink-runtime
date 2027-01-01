@@ -33,6 +33,7 @@ import org.gradle.api.Task;
 import org.gradle.api.invocation.Gradle;
 import org.gradle.api.tasks.SourceSet;
 import org.gradle.api.tasks.SourceSetContainer;
+import org.gradle.api.tasks.bundling.Jar;
 import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.api.tasks.testing.Test;
 import org.gradle.api.tasks.testing.junit.JUnitOptions;
@@ -44,7 +45,7 @@ import org.gradle.api.artifacts.result.ResolvedComponentResult;
 /** Private init-plugin spike that exports facts from evaluated Gradle tasks. */
 public final class JoLinkGradleInitPlugin implements Plugin<Gradle> {
     private static final String SCHEMA = "jolink.gradle-build-world-probe.v1";
-    private static final String VERSION = "0.1.0-modules42";
+    private static final String VERSION = "0.1.0-modules43";
     private Map<String, String> invocationProperties;
     private final JavaCompileActions compileActions = new JavaCompileActions();
     private String requestId;
@@ -135,8 +136,14 @@ public final class JoLinkGradleInitPlugin implements Plugin<Gradle> {
             if (task == null) break;
             outputs.put(task, outputPath().resolveSibling("producer-" + i + ".json"));
         }
+        Map<String, Path> archives = new LinkedHashMap<>();
+        for (int i = 0; ; i++) {
+            String task = property("jolink.gradle.archive." + i, null);
+            if (task == null) break;
+            archives.put(task, outputPath().resolveSibling("archive-" + i + ".txt"));
+        }
         boolean recordOutputs = Boolean.parseBoolean(property("jolink.gradle.recordOutputs", "false"));
-        if (outputs.isEmpty() && !recordOutputs) return;
+        if (outputs.isEmpty() && archives.isEmpty() && !recordOutputs) return;
         gradle.getTaskGraph().afterTask(task -> {
             if (task.getState().getFailure() != null) return;
             if (recordOutputs && (task.getDidWork() || "FROM-CACHE".equals(task.getState().getSkipMessage()))) {
@@ -151,8 +158,14 @@ public final class JoLinkGradleInitPlugin implements Plugin<Gradle> {
                     }
                 } catch (IOException e) { throw new GradleException("Cannot record Gradle task outputs", e); }
             }
-            if (outputs.isEmpty()) return;
-            Path file = outputs.get(CompositeProjects.buildPath(task.getProject()) + task.getPath());
+            if (outputs.isEmpty() && archives.isEmpty()) return;
+            String path = CompositeProjects.buildPath(task.getProject()) + task.getPath();
+            Path archive = archives.get(path);
+            if (archive != null && task instanceof Jar) {
+                try { writePrivate(archive, JavaTaskCompatibility.archive((Jar) task).getCanonicalPath()); }
+                catch (IOException e) { throw new GradleException("Cannot record the selected archive", e); }
+            }
+            Path file = outputs.get(path);
             if (file == null) return;
             Map<String, Object> facts = new LinkedHashMap<>();
             DeclaredOutputs.Inputs inputs = new DeclaredOutputs.Inputs();

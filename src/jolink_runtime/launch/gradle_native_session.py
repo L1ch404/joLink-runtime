@@ -5,6 +5,7 @@ from pathlib import Path
 from .native_compile_session import NativeCompileSession
 from .gradle_diagnostics import GradleProgress
 from .gradle_probe import gradle_task_command
+from .jdt_compile_session import JdtCompileError
 
 
 class GradleNativeSession(NativeCompileSession):
@@ -20,6 +21,7 @@ class GradleNativeSession(NativeCompileSession):
         self.output_report = self.root / "gradle-init" / "native-outputs.jsonl"
         self.deferred = list(dict.fromkeys(t for m in modules for t in m["native_compile"].get("deferredInputTasks", ())))
         plans = [m["native_compile"] for m in modules]
+        self.archive_tasks = {task: Path(path) for p in plans for task, path in p.get("archive_tasks", {}).items()}
         self.production_tasks = tuple(dict.fromkeys(t for p in plans for t in p.get("main_tasks", ()))) or self.tasks
         self.production_deferred = {t for p in plans for t in p.get("main_deferred", ())}
         self.fixed_inputs = len(self.producer_inputs)
@@ -86,12 +88,32 @@ class GradleNativeSession(NativeCompileSession):
                 before.setdefault(path, stamp)
         return super()._committed_inputs(before)
 
+    def _publication_sources(self):
+        # A version derived from Git or task inputs can rename the archive
+        # while the old one still exists. Retain the published classpath alias.
+        sources = {}
+        for task, report in self.archive_reports.items():
+            path = Path(report.read_text(encoding="utf-8")) if report.is_file() else None
+            if not path or not path.is_file():
+                raise JdtCompileError("GRADLE_ARCHIVE_MISSING", f"Gradle task {task} did not produce its archive.")
+            sources[self.archive_tasks[task]] = path
+        return sources
+
     def _command(self, inputs):
         properties = [f"-Djolink.gradle.deferred.{i}={task}" for i, task in enumerate(self.deferred)]
+        tasks = self.production_tasks if self.main_only else self.tasks
+        self.archive_reports = {}
+        for task in self.archive_tasks:
+            if task not in tasks:
+                continue
+            index = len(self.archive_reports)
+            report = self.output_report.with_name(f"archive-{index}.txt")
+            report.unlink(missing_ok=True)
+            self.archive_reports[task] = report
+            properties.append(f"-Djolink.gradle.archive.{index}={task}")
         self.output_report.unlink(missing_ok=True)
         if self.resources or self.producer_inputs or self.deferred:
             properties.append("-Djolink.gradle.recordOutputs=true")
-        tasks = self.production_tasks if self.main_only else self.tasks
         prepared, command = gradle_task_command(self.root, self.directory,
             "test" if self.test_source_roots and not self.main_only else "runtime", tasks, properties)
         self.progress = GradleProgress(prepared)

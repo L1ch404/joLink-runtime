@@ -548,6 +548,7 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
                 "main_deferred": [t for part in main_inputs for t in part.get("deferredInputTasks", ())],
                 "outputs": [*outputs, *archives],
                 "archives": archives,
+                "archive_tasks": {build + s["archiveTask"]: s["archive"] for s in _archives(scopes)},
                 "resource_inputs": resource_inputs,
             }
             for source, primary, key in ((main, output, "main_patches"),

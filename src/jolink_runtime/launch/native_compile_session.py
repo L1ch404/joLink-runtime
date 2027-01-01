@@ -151,6 +151,9 @@ class NativeCompileSession:
         """Additional outputs of the tasks that actually ran in this invocation."""
         return set()
 
+    def _publication_sources(self):
+        return self.staged_outputs
+
     def workspace_source_changes(self):
         now = self._inputs()
         # Reverting a failed edit can equal the last successful inputs, but the
@@ -270,14 +273,15 @@ class NativeCompileSession:
         # The build tool owns its caches. Test and Runtime read separate, stable
         # directories and only receive changed bytes after their own build.
         digests = {}
-        for original, private in self._outputs.items():
+        sources = self._publication_sources()
+        for logical, private in self._outputs.items():
             private.mkdir(parents=True, exist_ok=True)
-            archive = original in self.archives
-            original = self.staged_outputs.get(original, original)
+            archive = logical in self.archives
+            original = sources.get(logical, logical)
             for path in ((original,) if archive else original.rglob("*")):
                 if not path.is_file():
                     continue
-                rel = Path(path.name) if archive else path.relative_to(original)
+                rel = Path(logical.name) if archive else path.relative_to(original)
                 dest = private / rel
                 key = private.name + "/" + rel.as_posix()
                 # Output tasks (including cache restores) may preserve a file's
