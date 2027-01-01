@@ -12,6 +12,36 @@ from test_test_execution_config import environment, native_tests, run
 
 
 @pytest.mark.mcp_java_e2e
+def test_one_selection_runs_in_each_bound_environment(tmp_path):
+    env = environment(tmp_path)
+    root, _, pom, _, _ = project_fixture(tmp_path, "maven", False)
+    pom.write_text(pom.read_text().replace("<version>3.2.5</version>", """<version>3.2.5</version>
+      <executions><execution><id>second</id><goals><goal>test</goal></goals>
+      <configuration><systemPropertyVariables><expected>B</expected></systemPropertyVariables></configuration>
+      </execution><execution><id>disabled</id><phase>none</phase><goals><goal>test</goal></goals>
+      </execution></executions>"""))
+    (root / "src/test/java/example/ReadyTest.java").write_text("""package example;
+public class ReadyTest {
+ @org.junit.Test public void environment() throws Exception {
+   java.nio.file.Files.createFile(java.nio.file.Paths.get("observed-"+System.getProperty("expected")));
+ }
+}""")
+    native = tmp_path / "native"
+    shutil.copytree(root, native)
+    native_tests(native, env, ["test"], ["-Dtest=example.ReadyTest"])
+
+    async def scenario():
+        with (tmp_path / "log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                result = await run(session, root, ["example.ReadyTest"])
+                assert result.get("passed") and result["tests"] == 2, result
+                for path in (native, root):
+                    assert {p.name for p in path.glob("observed-*")} == {"observed-A", "observed-B"}
+
+    anyio.run(scenario)
+
+
+@pytest.mark.mcp_java_e2e
 def test_runtime_filters_match_maven_without_changing_compilation_or_launch(tmp_path):
     env = environment(tmp_path)
     root, _, pom, source, port = project_fixture(tmp_path, "maven", False)

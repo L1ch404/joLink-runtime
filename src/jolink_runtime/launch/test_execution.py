@@ -164,15 +164,15 @@ def execution_groups(executions, selectors):
     ]
     groups = OrderedDict()
     for selector in selectors:
-        selected = next(
-            (
-                execution
-                for execution, config in parsed
-                if _handles(execution, config, selector)
-            ),
-            executions[0],
-        )
-        groups.setdefault(selected["id"], (selected, []))[1].append(selector)
+        # Choose one lifecycle (unit vs integration), but preserve each matching
+        # execution within it: the same class can exercise different backends.
+        matches = [(e, config) for e, config in parsed if _handles(e, config, selector)]
+        active = [e for e, config in matches if not any(
+            _text(config, key).lower() == "true" for key in ("skip", "skipTests", "skipExec", "skipITs"))]
+        selected = active or [matches[0][0] if matches else executions[0]]
+        for execution in selected:
+            if execution["kind"] == selected[0]["kind"]:
+                groups.setdefault(execution["id"], (execution, []))[1].append(selector)
     return [(execution, tuple(tests)) for execution, tests in groups.values()]
 
 

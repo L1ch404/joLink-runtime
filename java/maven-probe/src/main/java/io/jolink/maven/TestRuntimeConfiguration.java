@@ -56,7 +56,8 @@ final class TestRuntimeConfiguration {
                 }
                 List<String> ids = new ArrayList<>();
                 for (PluginExecution execution : plugin.getExecutions())
-                    if (execution.getGoals().contains(goal)) ids.add(execution.getId());
+                    if (!"none".equals(execution.getPhase()) && execution.getGoals().contains(goal))
+                        ids.add(execution.getId());
                 if (ids.isEmpty() && "surefire".equals(kind)) ids.add("default-test");
                 for (String id : ids) {
                     if (comma) out.append(',');

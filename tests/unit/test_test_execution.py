@@ -174,6 +174,17 @@ def test_execution_groups_stop_on_cancellation(project):
     assert error.value.error_code == "TEST_CANCELLED" and len(calls) == 1
 
 
+@pytest.mark.parametrize("kind", ["surefire", "failsafe"])
+def test_each_matching_execution_runs_without_crossing_lifecycles(kind):
+    first = execution("first", kind=kind)
+    other = execution("other", "**/OneTest.java", kind=kind)
+    both = ("p.OneTest#go", "p.TwoTest")
+    skipped = execution("skip", extra="<skipTests>true</skipTests>", kind=kind)
+    foreign = execution("other-lifecycle", kind="surefire" if kind == "failsafe" else "failsafe")
+    assert execution_groups((first, skipped, other, foreign), both) == [
+        (first, both), (other, ("p.OneTest#go",))]
+
+
 def execution(name="unit", patterns="**/*Test.java", extra="", **values):
     return {
         "id": name,
