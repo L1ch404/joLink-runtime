@@ -433,12 +433,11 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
         main = item["main"]
         compile = item["compileJava"]
         test = item.get("compileTestJava")
-        preparations = [task.get("sourcePreparation", {}) for task in (compile, test or {})]
+        preparations = []
         if not native:
+            preparations.extend(task.get("sourcePreparation", {}) for task in (compile, test or {}))
             preparations.extend(task["compilerArgumentInputs"] for task in (compile, test or {})
                                 if "compilerArgumentInputs" in task)
-        if native:
-            preparations.extend(s["compileTask"].get("sourcePreparation", {}) for s in item.get("selectedVariants", {}).values())
         if item["projectDirectory"] == selected and "source_set" not in item:
             preparations.append(model.get("testRuntime", {}).get("argumentInputs", {}))
         settings = _compiler_settings(compile, native=native, upstream=upstream,
@@ -566,17 +565,21 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
             # Native compilation also owns these producers. Watch the original
             # inputs, never invalidate the build with its own generated files.
             plan = modules[-1]["native_compile"]
+            stages.extend(t["sourcePreparation"] for _, _, t in source_sets(item) if "sourcePreparation" in t)
             for task in modules[-1]["compile_tasks"]:
                 if task.get("extra_trees"):
                     plan["extraInputTrees"] = _trees([*plan.get("extraInputTrees", ()), *task["extra_trees"]])
                 if task.get("extra_files"):
                     plan["extraInputFiles"] = sorted(set(plan.get("extraInputFiles", ())) | set(task["extra_files"]))
             if stages:
+                watched = set(resource_inputs)
                 plan["extraGeneratedPaths"] = sorted({*plan.get("extraGeneratedPaths", ()), *map(str, owned)})
                 plan["extraInputTrees"] = _trees([*plan.get("extraInputTrees", ()),
-                    *(t for stage in stages for t in stage["extraInputTrees"] if original(t["directory"]))])
+                    *(t for stage in stages for t in stage.get("extraInputTrees", ())
+                      if t["directory"] not in watched and original(t["directory"]) and preparation_input(t["directory"]))])
                 plan["extraInputFiles"] = sorted({*plan.get("extraInputFiles", ()),
-                    *(p for stage in stages for p in stage["extraInputFiles"] if original(p))})
+                    *(p for stage in stages for p in stage.get("extraInputFiles", ())
+                      if p not in watched and original(p) and preparation_input(p))})
             modules[-1]["source_roots"] = list(dict.fromkeys(
                 p for s in (main, *variants) for p in s["languageRoots"] if original(p)))
             modules[-1]["test_source_roots"] = [p for p in item["test"]["languageRoots"] if original(p)] if test else []
@@ -584,8 +587,11 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
                 # Track upstream test outputs as producer inputs, not selectable tests.
                 modules[-1]["source_roots"].extend(modules[-1]["test_source_roots"])
         modules[-1]["preparation_resource_sets"] = _trees(modules[-1]["preparation_resource_sets"])
+        # The native session watches its resource inputs and advances the
+        # stamps of files written by its own tasks. A second, pre-build copy
+        # in the Probe cache would invalidate the model on the next request.
         modules[-1]["preparation_inputs"] = sorted(set([
-            *resource_inputs,
+            *(resource_inputs if not native else ()),
             *(p for facts in preparations for p in facts.get("extraInputFiles", ()) if preparation_input(p)),
         ]))
     target = next(item for item in modules if item["module_root"] == selected)

@@ -394,7 +394,9 @@ def test_preparation_tracks_source_resources_not_native_copies(tmp_path, scope, 
     inputs = set(target["preparation_inputs"])
     trees = {tree["directory"] for tree in target["preparation_resource_sets"]}
     if backend == "gradle_native":
-        assert inputs == trees == sources == set(target["native_compile"]["resource_inputs"])
+        assert not inputs and not trees
+        assert sources == set(target["native_compile"]["resource_inputs"])
+        assert not target["native_compile"]["extraInputTrees"]  # Already covered by resource_inputs.
         assert outputs <= set(target["native_compile"]["outputs"])
     else:
         assert sources | outputs <= inputs
