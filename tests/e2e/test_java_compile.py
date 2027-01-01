@@ -1,5 +1,6 @@
 """Exercise compile-only operations through public MCP, including persisted reuse."""
 
+import json
 import os
 from pathlib import Path
 from urllib.request import urlopen
@@ -22,6 +23,64 @@ def environment(tmp_path):
     return dict(os.environ, JAVA_HOME=java, PATH=str(Path(java) / "bin") + os.pathsep + os.environ["PATH"],
                 XDG_CACHE_HOME=cache, LOCALAPPDATA=cache, JOLINK_LOG_LEVEL="INFO",
                 MAVEN_ARGS="--offline", GRADLE_ARGS="--offline")
+
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX PATH dispatcher")
+@pytest.mark.parametrize("system", ["maven", "gradle"])
+def test_path_dispatcher_resolves_jdk_for_all_entry_points(tmp_path, system):
+    import shlex
+
+    env = environment(tmp_path)
+    jdk = Path(env.pop("JAVA_HOME")).resolve()
+    shim = tmp_path / "shims/java"
+    shim.parent.mkdir()
+    attempts = tmp_path / "lookups"
+    shim.write_text("#!/bin/sh\necho probe >> " + shlex.quote(str(attempts))
+                    + "\nexec " + shlex.quote(str(jdk / "bin/java")) + ' "$@"\n')
+    shim.chmod(0o755)
+    env["PATH"] = str(shim.parent) + os.pathsep + os.environ["PATH"]
+    root, _, _, app, port = project_fixture(tmp_path, system, False)
+    args = dict(project_path=str(root))
+
+    def value():
+        with urlopen(f"http://127.0.0.1:{port}", timeout=5) as response:
+            return response.read()
+
+    async def scenario():
+        for reopen in (False, True):
+            with (tmp_path / "mcp.log").open("a") as log:
+                async with open_mcp_session(log, environment=env) as s:
+                    async def call(tool, **kw):
+                        result = await call_workflow(s, tool, dict(args, **kw))
+                        assert result.get("ok"), result
+                        return result
+                    compiled = await call("java_compile")
+                    info = compiled["environment"]
+                    assert info["backend"] == "jdt" and info["build_jdk"]["source"] == "PATH", info
+                    assert info["build_jdk"]["major"] == info["build_jvm"]["major"] == 17, info
+                    world, = (tmp_path / "cache/jolink-runtime/fast-test").glob("*/build-world.json")
+                    assert Path(json.loads(world.read_text())["build_jdk"]["home"]).resolve() == jdk
+                    if reopen:
+                        assert compiled["compiled"] == 0 and info["cache_reason"] == "disk", compiled
+                        return
+                    assert (await call("java_run_tests", tests=["example.ReadyTest"]))["passed"]
+                    count = attempts.read_text()
+                    assert (await call("java_compile"))["compiled"] == 0
+                    assert attempts.read_text() == count
+                    try:
+                        await call("java_start_app", main_class="example.App", ready_port=port,
+                                   launch_options={"jdwp_port": reserve_local_port()})
+                        assert value() == b"A"
+                        app.write_text(app.read_text().replace("(char)s.read()", "(char)(s.read()+1)"))
+                        assert (await call("java_compile"))["compiled"] == 1
+                        assert value() == b"A"
+                        for name in ("java_apply_changes", "java_restart_app"):
+                            result = await call(name)
+                            assert result["compiled"] == 0 and value() == b"B", result
+                    finally:
+                        await call("java_stop_app")
+    anyio.run(scenario)
 
 
 @pytest.mark.parametrize("system", ["maven", "gradle"])

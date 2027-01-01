@@ -1861,56 +1861,12 @@ class FastTestManager:
             explicit_reference=None,
             for_build=True,
         ):
-            if not candidate.has_runtime or not candidate.has_compiler:
-                continue
-            offset = log.stat().st_size if log.is_file() else 0
-            result = self._supervisor.run(
-                self._java.probe_spec(
-                    candidate,
-                    cwd=cwd,
-                    output_capture=log,
-                    operation_name="fast_test_java_probe",
-                ),
-                owner=attempt.owner,
+            selected = self._java.probe(
+                candidate, cwd=cwd, output_capture=log,
+                run=lambda spec: self._supervisor.run(spec, owner=attempt.owner),
+                java_operation="fast_test_java_probe", compiler_operation="fast_test_javac_probe",
             )
-            if not result.succeeded:
-                continue
-            compiler_offset = log.stat().st_size if log.is_file() else 0
-            compiler_result = self._supervisor.run(
-                self._java.compiler_probe_spec(
-                    candidate,
-                    cwd=cwd,
-                    output_capture=log,
-                    operation_name="fast_test_javac_probe",
-                ),
-                owner=attempt.owner,
-            )
-            if not compiler_result.succeeded:
-                continue
-            java_output = self._read_log_segment(log, offset, compiler_offset)
-            compiler_output = self._read_log_segment(
-                log,
-                compiler_offset,
-                log.stat().st_size if log.is_file() else compiler_offset,
-            )
-            java_major = (
-                JavaToolchainCandidate.parse_major_version_output(java_output)
-                or candidate.major_version
-            )
-            compiler_major = (
-                JavaToolchainCandidate.parse_compiler_major_version_output(
-                    compiler_output
-                )
-                or candidate.compiler_major_version
-            )
-            if (
-                java_major is not None
-                and compiler_major is not None
-                and java_major >= 8
-                and compiler_major >= 8
-            ):
-                selected = replace(candidate, detected_major_version=java_major,
-                                   detected_compiler_major_version=compiler_major)
+            if selected and (selected.major_version or 0) >= 8 and (selected.compiler_major_version or 0) >= 8:
                 observation.build_selected(selected)
                 return selected
         raise FastTestManagerError(
@@ -2096,17 +2052,6 @@ class FastTestManager:
                 },
             )
         return remaining, worker_min_heap_mb, worker_max_heap_mb
-
-    @staticmethod
-    def _read_log_segment(path: Path, start: int, end: int) -> str:
-        try:
-            with path.open("rb") as stream:
-                stream.seek(max(0, start))
-                return stream.read(max(0, end - start)).decode(
-                    "utf-8", errors="replace"
-                )
-        except OSError:
-            return ""
 
     @staticmethod
     def _select_target_java(

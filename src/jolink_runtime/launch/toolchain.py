@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from stat import S_ISREG
 from typing import Iterable
@@ -46,6 +46,24 @@ class JavaToolchainCandidate:
     @property
     def has_compiler(self) -> bool:
         return self.javac_executable.is_file()
+
+    @property
+    def path_launcher(self) -> bool:
+        return self.source == "PATH" and not (self.home / "release").is_file()
+
+    def runtime_from_probe(self, output: str) -> JavaToolchainCandidate:
+        """A PATH executable can be a dispatcher, not part of the chosen installation."""
+        candidate = self
+        if self.source == "PATH" and (match := re.search(r"(?m)^\s*java\.home\s*=\s*(.+)$", output)):
+            home = Path(match[1].strip())
+            if home.is_absolute():
+                # Java 8 reports the nested JRE inside a JDK.
+                if home.name.lower() == "jre" and self.from_home(home.parent, self.source).has_compiler:
+                    home = home.parent
+                resolved = self.from_home(home, self.source)
+                if resolved.has_runtime:
+                    candidate = resolved
+        return replace(candidate, detected_major_version=self.parse_major_version_output(output) or candidate.major_version)
 
     @property
     def major_version(self) -> int | None:
@@ -156,16 +174,22 @@ class JavaToolchainResolver:
         """Cheap cache key using the same priority as cold selection, without running Java."""
         for candidate in self._ordered(preferences, None, True):
             try:
-                java = candidate.java_executable.stat()
-                javac = candidate.javac_executable.stat()
-                if not S_ISREG(java.st_mode) or not S_ISREG(javac.st_mode):
-                    continue
-            except OSError:
-                continue
-            try:
                 release = (candidate.home / "release").stat().st_mtime_ns
             except OSError:
                 release = None
+            try:
+                java = candidate.java_executable.stat()
+                if not S_ISREG(java.st_mode):
+                    continue
+                if candidate.source == "PATH" and release is None:
+                    # Identify the selector without executing it on warm requests.
+                    return {"home": os.path.normcase(str(candidate.home)), "source": candidate.source,
+                            "launcher": str(candidate.java_executable), "java": java.st_mtime_ns}
+                javac = candidate.javac_executable.stat()
+                if not S_ISREG(javac.st_mode):
+                    continue
+            except OSError:
+                continue
             return {"home": os.path.normcase(str(candidate.home)), "source": candidate.source,
                     "java": java.st_mtime_ns, "javac": javac.st_mtime_ns, "release": release}
         return None
@@ -203,11 +227,16 @@ class JavaToolchainResolver:
             if home := os.environ.get("JAVA_HOME"):
                 yield Path(home).expanduser(), "JAVA_HOME"
             if java := shutil.which("java.exe" if _IS_WINDOWS else "java"):
-                yield Path(java).resolve().parent.parent, "PATH"
+                yield Path(java).resolve(), "PATH"
 
         seen = set()
-        for home, origin in references():
-            candidate = JavaToolchainCandidate.from_home(home, origin)
+        for path, origin in references():
+            if origin == "PATH":
+                # A version manager's shims need not be in a bin/ directory.
+                home = path.parent.parent if path.parent.name.lower() == "bin" else path.parent
+                candidate = JavaToolchainCandidate(home, path, path.with_name("javac.exe" if _IS_WINDOWS else "javac"), origin)
+            else:
+                candidate = JavaToolchainCandidate.from_home(path, origin)
             if candidate.home not in seen:
                 seen.add(candidate.home)
                 yield candidate
@@ -220,8 +249,9 @@ class JavaToolchainResolver:
         output_capture: Path,
         operation_name: str,
     ) -> BuildOperationSpec:
+        settings = ("-XshowSettings:properties",) if candidate.path_launcher else ()
         return BuildOperationSpec(
-            argv=(str(candidate.java_executable), "-version"),
+            argv=(str(candidate.java_executable), *settings, "-version"),
             cwd=cwd,
             timeout_seconds=15.0,
             output_capture=output_capture,
@@ -243,6 +273,40 @@ class JavaToolchainResolver:
             output_capture=output_capture,
             operation_name=operation_name,
         )
+
+    def probe(self, candidate, *, cwd, output_capture, run, java_operation, compiler_operation=None):
+        """Resolve the supervised runtime before selecting its companion compiler."""
+        if not candidate.has_runtime:
+            return None
+        if compiler_operation and not candidate.has_compiler and not candidate.path_launcher:
+            return None
+
+        def output(spec):
+            offset = output_capture.stat().st_size if output_capture.is_file() else 0
+            if not run(spec).succeeded:
+                return None
+            try:
+                with output_capture.open("rb") as stream:
+                    stream.seek(offset)
+                    return stream.read(64 * 1024).decode("utf-8", errors="replace")
+            except OSError:
+                return ""
+
+        text = output(self.probe_spec(candidate, cwd=cwd, output_capture=output_capture,
+                                      operation_name=java_operation))
+        if text is None:
+            return None
+        selected = candidate.runtime_from_probe(text)
+        if not compiler_operation:
+            return selected
+        if not selected.has_compiler:
+            return None
+        text = output(self.compiler_probe_spec(selected, cwd=cwd, output_capture=output_capture,
+                                               operation_name=compiler_operation))
+        if text is None:
+            return None
+        major = selected.parse_compiler_major_version_output(text) or selected.compiler_major_version
+        return replace(selected, detected_compiler_major_version=major)
 
     @staticmethod
     def maven_environment(

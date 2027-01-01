@@ -137,6 +137,21 @@ def test_missing_named_jdk_never_silently_falls_back(
     assert candidates == ()
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_path_launchers_report_the_actual_installation(tmp_path, nested):
+    home = tmp_path / "real jdk"
+    _make_jdk(home)
+    wrapper = JavaToolchainCandidate.from_home(tmp_path / "proxy", "PATH")
+    java_home = home / "jre" if nested else home
+    output = f'    java.home = {java_home}\nopenjdk version "17.0.16"\n'
+    selected = wrapper.runtime_from_probe(output)
+    assert selected.home == home.resolve() and selected.has_compiler
+    assert selected.source == "PATH" and selected.detected_major_version == 17
+    assert wrapper.runtime_from_probe('openjdk version "17"').home == wrapper.home
+    explicit = JavaToolchainCandidate.from_home(tmp_path / "configured", "JAVA_HOME")
+    assert explicit.runtime_from_probe(output).home == explicit.home
+
+
 def test_path_java_does_not_publish_a_guessed_java_home(
     tmp_path: Path,
 ) -> None:

@@ -967,51 +967,12 @@ class ProjectLaunchPipeline:
         ):
             return replace(already_probed, source=candidates[0].source)
         for candidate in candidates:
-            if not candidate.has_runtime:
-                continue
-            if for_build and not candidate.has_compiler:
-                continue
-            log_offset = self._file_size(build_log)
-            result = context.run_operation(
-                self._java.probe_spec(
-                    candidate,
-                    cwd=cwd,
-                    output_capture=build_log,
-                    operation_name=(
-                        "build_java_probe" if for_build else "runtime_java_probe"
-                    ),
-                )
+            selected = self._java.probe(
+                candidate, cwd=cwd, output_capture=build_log, run=context.run_operation,
+                java_operation="build_java_probe" if for_build else "runtime_java_probe",
+                compiler_operation="build_javac_probe" if for_build else None,
             )
-            if result.succeeded:
-                detected_major = (
-                    self._read_probed_java_major(
-                        build_log,
-                        offset=log_offset,
-                    )
-                    or candidate.major_version
-                )
-                detected_compiler_major: int | None = None
-                if for_build:
-                    compiler_log_offset = self._file_size(build_log)
-                    compiler_result = context.run_operation(
-                        self._java.compiler_probe_spec(
-                            candidate,
-                            cwd=cwd,
-                            output_capture=build_log,
-                            operation_name="build_javac_probe",
-                        )
-                    )
-                    if not compiler_result.succeeded:
-                        continue
-                    detected_compiler_major = (
-                        self._read_probed_javac_major(
-                            build_log,
-                            offset=compiler_log_offset,
-                        )
-                        or candidate.compiler_major_version
-                    )
-                selected = replace(candidate, detected_major_version=detected_major,
-                                   detected_compiler_major_version=detected_compiler_major)
+            if selected:
                 if for_build:
                     observation.build_selected(selected)
                 return selected
@@ -1034,47 +995,6 @@ class ProjectLaunchPipeline:
                 ),
             },
         )
-
-    @staticmethod
-    def _file_size(path: Path) -> int:
-        try:
-            return path.stat().st_size
-        except OSError:
-            return 0
-
-    @staticmethod
-    def _read_probed_java_major(
-        path: Path,
-        *,
-        offset: int,
-    ) -> int | None:
-        try:
-            with path.open("rb") as stream:
-                stream.seek(max(0, offset))
-                output = stream.read(64 * 1024).decode(
-                    "utf-8",
-                    errors="replace",
-                )
-        except OSError:
-            return None
-        return JavaToolchainCandidate.parse_major_version_output(output)
-
-    @staticmethod
-    def _read_probed_javac_major(
-        path: Path,
-        *,
-        offset: int,
-    ) -> int | None:
-        try:
-            with path.open("rb") as stream:
-                stream.seek(max(0, offset))
-                output = stream.read(64 * 1024).decode(
-                    "utf-8",
-                    errors="replace",
-                )
-        except OSError:
-            return None
-        return JavaToolchainCandidate.parse_compiler_major_version_output(output)
 
     def _select_maven(
         self,
