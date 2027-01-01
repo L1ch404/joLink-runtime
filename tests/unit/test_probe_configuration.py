@@ -175,6 +175,25 @@ def test_native_model_mismatch_is_not_erased_when_current_bytes_match(configurat
         ProbeConfiguration.capture(root, system, (path,)).finish((path,), native=(native,))
 
 
+@pytest.mark.parametrize("scenario", ["first", "replace", "after", "unobserved"])
+def test_gradle_wrapper_can_install_but_not_replace_its_bootstrap_jar(tmp_path, scenario):
+    jar = tmp_path / "gradle/wrapper/gradle-wrapper.jar"
+    jar.parent.mkdir(parents=True)
+    if scenario == "replace":
+        jar.write_bytes(b"old")
+    initial = ProbeConfiguration.capture(tmp_path, "gradle", (jar,))
+    jar.write_bytes(b"installed")
+    digest = hashlib.sha256(jar.read_bytes()).hexdigest()
+    models = () if scenario == "unobserved" else ({"configurationStamps": {str(jar): digest}},)
+    if scenario == "after":
+        jar.write_bytes(b"changed")
+    if scenario == "first":
+        assert initial.finish((jar,), native=models)[str(jar)] == digest
+    else:
+        with pytest.raises(ProbeConfigurationChanged):
+            initial.finish((jar,), native=models)
+
+
 @pytest.mark.parametrize("scenario", [
     "stable", "not-known-before", "missing-native-stamp", "conflicting-native-stamp",
     "bytes-changed", "file-replaced", "hard-error-in-second-snapshot",

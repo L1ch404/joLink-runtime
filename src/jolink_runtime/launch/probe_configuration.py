@@ -94,6 +94,13 @@ class ProbeConfiguration:
                 if path in observed and observed[path] != stamp:
                     changed.add(path)
                 observed.setdefault(path, stamp)
+        if self.build_system == "gradle":
+            # Some wrappers fetch their missing bootstrap JAR before Gradle
+            # starts. Bind that first installation to Gradle's own file stamp.
+            # An existing JAR replacement or a later change still fails below.
+            source_roots.extend(Path(p) for p, stamp in observed.items()
+                                if self._before.get(p) == "missing" and stamp not in {"missing", "directory"}
+                                and Path(p).parts[-3:] == ("gradle", "wrapper", "gradle-wrapper.jar"))
         # Config scripts can generate build-logic SourceSet inputs before their
         # native compiler consumes them. All other known config keeps the
         # pre-invocation check too (e.g. settings copied before Probe startup).

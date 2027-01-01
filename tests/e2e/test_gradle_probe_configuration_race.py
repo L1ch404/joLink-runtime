@@ -129,9 +129,10 @@ def test_gradle_configuration_edit_during_probe_is_not_published(tmp_path, entry
                     await anyio.sleep(.1)
                     result = await call(session, "tests", dict(action="result", test_run_id=result["test_run_id"]))
             else:
-                while result.get("launch_phase") not in {"runtime_active", "failed", "cancelled"} and result.get("ok"):
-                    await anyio.sleep(.1)
-                    result = (await call(session, "java_status", dict(action="status", details=True)))["app"]
+                while result.get("status") in {"starting", "updating", "cancel_requested"}:
+                    query = result["next_action"]
+                    assert query["tool"] == "java_status"
+                    result = await call(session, "java_status", dict(query["arguments"], detail=True))
         return result
 
     async def tests(session):
@@ -190,12 +191,13 @@ def test_gradle_configuration_edit_during_probe_is_not_published(tmp_path, entry
                     if entry == "launch":
                         # A rejected re-Probe must not overwrite an existing good
                         # model either. Restore true during a restart's false-model
-                        # preparation, then explicitly launch again from true.
+                        # preparation. The original app must remain usable.
                         config.write_text(config.read_text().replace("parameterNames = true", "parameterNames = false"))
                         again = await raced_request(session, "app", dict(action="restart"), "launch")
                         observations["raced_restart"] = again
                         assert _error(again) == "BUILD_CONFIGURATION_CHANGED", again
-                        await start(session)
+                        assert http() == "true"
+                        assert (await call(session, "java_status", {}))["app"]["pid"] == pid
                         await tests(session)
                 finally:
                     (gate / "release").touch()
