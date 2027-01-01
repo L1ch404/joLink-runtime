@@ -242,7 +242,8 @@ class JdtReloadService:
         if restart and (process is None or not process.is_alive()):
             return replace_process("PROCESS_NOT_RUNNING")
         if (result.runtime_deleted_classes or result.runtime_changed_resources
-                or result.runtime_deleted_resources):
+                or result.runtime_deleted_resources
+                or any("/META-INF/versions/" in path for path in result.runtime_changed_classes)):
             return replace_process("NON_HOTSWAPPABLE_OUTPUT_DELTA")
         # A FULL build can rewrite an unchanged module descriptor. It is JVM
         # module metadata, not a loadable class for RedefineClasses. Actual

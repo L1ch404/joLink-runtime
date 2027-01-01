@@ -94,7 +94,7 @@ class MavenTestPost:
     def __init__(self, plan, world, compiler, snapshot, *, before=False):
         self.plan = plan
         self.compiler = compiler
-        self.modules = world.modules
+        self.modules = [m for m in world.modules if not m.get("versioned_output")]
         self.before = before
         if before:
             self.modules = [dict(m, post_test_executions=m.get("pre_test_executions", ()),

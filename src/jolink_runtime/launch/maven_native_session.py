@@ -143,6 +143,9 @@ def maven_modules(model):
         selected = str(model["options"]["target"])
         next(m for m in modules if m["module_root"] == selected).update(model["javac_processing"])
     attach_maven_native(modules, **model["options"], retry_reason=fallback_reason(model) if retry else None)
+    if any(m.get("release_layers") for m in modules) and not any("native_compile" in m for m in modules):
+        from .maven_module_world import release_projects
+        return tuple(p for m in modules for p in release_projects(m))
     return modules
 
 

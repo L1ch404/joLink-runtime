@@ -36,6 +36,7 @@ def compilation_modules(modules):
         "source_encoding", "source_level", "target_level", "release_level", "target_java_home", "method_parameters",
         "processor_entries", "processor_names", "processor_options", "lombok_entries", "test_compiler",
         "generated_source_directory", "generation_stage", "precompile", "test_compiler_inputs",
+        "additional_outputs", "versioned_output",
         "processor_source_roots", "processor_output_roots", "processor_cache_files",
         "module_name", "module_descriptor", "module_path", "patch_module", "add_reads", "add_exports",
         "add_modules", "enable_preview",
@@ -97,7 +98,7 @@ def main_projects(projects, target_name):
         selected.add(project["name"])
         stage = project.get("generation_stage") or {}
         paths = (*project["classpath"], *project.get("module_path", ()),
-                 *stage.get("compilers", {}).values())
+                 *stage.get("compilers", {}).values(), *project.get("additional_outputs", ()))
         todo.extend(owners[path] for path in paths if path in owners)
     return selected
 
@@ -429,6 +430,8 @@ class ModuleCompileSession(PersistentJdtCompileSession):
                 else:
                     entries.append("project:" + local if local else entry)
             prefix = name + "."
+            if owner := module.get("versioned_output"):
+                properties.append(prefix + "versioned_output=" + names[owner])
             if module.get("enable_preview"):
                 properties.append(prefix + "enable_preview=true")
             for field in ("module_path", "add_reads", "add_exports", "add_modules"):

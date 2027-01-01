@@ -3,7 +3,28 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from jolink_runtime.launch.compiler_profile import CompilerArgumentProfile
-from jolink_runtime.launch.maven_module_world import _reactor_test_profile, load_module_worlds
+from jolink_runtime.launch.maven_module_world import _reactor_test_profile, _release_layers, load_module_worlds
+
+
+def test_versioned_compilers_require_separate_sources_and_ordered_release_outputs(tmp_path):
+    root = tmp_path / "classes"
+
+    def task(version, **changes):
+        result = dict(scope="main", source_level=version, target_level=version, declared_release=version,
+                      source_roots=[str(tmp_path / f"java{version}")], processor_entries=[], lombok_entries=[],
+                      output_directory=str(root / "META-INF/versions" / str(version)))
+        return dict(result, **changes)
+
+    def eligible(*layers):
+        base = task(8, output_directory=str(root))
+        return _release_layers(dict(compile_tasks=[base, *layers], output_directory=str(root)))
+
+    assert eligible(task(11), task(17))
+    assert not eligible(task(11), task(11))
+    assert not eligible(task(11, output_directory=str(root / "elsewhere")))
+    assert not eligible(task(11, source_roots=[str(tmp_path / "java8/subset")]))
+    assert not eligible(task(11, requires_native=True))
+    assert not eligible(task(11, processor_entries=["tool.jar"]))
 
 
 def test_reactor_patch_must_match_the_producer_module_and_test_classpath(tmp_path):

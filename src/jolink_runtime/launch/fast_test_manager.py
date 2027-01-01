@@ -1493,7 +1493,7 @@ class FastTestManager:
                 effective_project, snapshot, build_jdk, main_scope, test_runtime)
         local_outputs = tuple(
             m[key] for m in snapshot.get("moduleWorlds", ())
-            for key in ("output_directory", "test_output_directory"))
+            for key in ("output_directory", "test_output_directory") if key in m)
         main_processor_paths = processor_path(main_processing, local_outputs=local_outputs,
                                               compiler_major=main_jdk.major_version)
         attempt.require_not_cancelled()

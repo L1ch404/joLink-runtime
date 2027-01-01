@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
 
-from .jdt_compile_session import resolve_compile_platform, select_target_system_home
+from .jdt_compile_session import SUPPORTED_JAVA_LEVELS, resolve_compile_platform, select_target_system_home
 from .maven import MavenBuildSystemAdapter
 from .maven_probe import MavenProbeError
 from .maven_reactor_plugins import bind_plugin_inputs
@@ -125,6 +125,10 @@ def _compiler_tasks(module, snapshot, root, build_jdk, local_outputs):
             for field in ("source", "target"):
                 if item[field]:
                     task[field + "_level"] = maven._java_level(item[field])
+            if not test and len(passes) > 1 and (custom or native_compiler_required(
+                    [xml], profile, level=task.get("target_level"), java_home=jdk.home, jpms=jpms,
+                    release_level=task["declared_release"])):
+                task["requires_native"] = True
             tasks.append(task)
         roots = list(dict.fromkeys(roots))
         if roots != module[roots_key]:
@@ -132,6 +136,55 @@ def _compiler_tasks(module, snapshot, root, build_jdk, local_outputs):
             module[roots_key] = roots
     if tasks:
         module["compile_tasks"] = tasks
+
+
+def _release_layers(module):
+    """Only disjoint sources with one output per release form independent projects."""
+    tasks = [t for t in module.get("compile_tasks", ()) if t["scope"] == "main"]
+    if len(tasks) < 2 or tasks[0]["output_directory"] != module["output_directory"]:
+        return False
+    roots = set()
+    versions = set()
+    for index, task in enumerate(tasks):
+        if (task.get("requires_native") or task["processor_entries"] or task["lombok_entries"]
+                or task.get("source_level") not in SUPPORTED_JAVA_LEVELS
+                or task.get("target_level") not in SUPPORTED_JAVA_LEVELS or not task["source_roots"]):
+            return False
+        for source in map(Path, task["source_roots"]):
+            if any(source.is_relative_to(p) or p.is_relative_to(source) for p in roots):
+                return False
+            roots.add(source)
+        if index:
+            level = task["declared_release"]
+            expected = Path(module["output_directory"]) / "META-INF/versions" / str(level)
+            if (not level or level < 9 or level in versions or task.get("module_name")
+                    or task.get("patch_module") or Path(task["output_directory"]) != expected):
+                return False
+            versions.add(level)
+    return True
+
+
+def release_projects(module):
+    """Leave the original execution graph available for native compiler retries."""
+    if not module.get("release_layers"):
+        yield module
+        return
+    base, *layers = (t for t in module["compile_tasks"] if t["scope"] == "main")
+    owner = module["output_directory"]
+    auxiliary = [t["output_directory"] for t in layers]
+    for task in (base, *layers):
+        home, release = resolve_compile_platform(
+            Path(task["compiler_java_home"]), compiler_major=task["compiler_jdk_major"],
+            target_level=task["target_level"], release_level=task["declared_release"])
+        if task is base:
+            project = dict(module, additional_outputs=auxiliary)
+        else:
+            project = dict(task, module_root=module["module_root"], source_set="release:" + task["id"],
+                           versioned_output=owner, classpath=[owner, *module["classpath"]],
+                           test_source_roots=[], test_classpath=[], resource_roots=[])
+        yield dict(project, source_roots=task["source_roots"], source_patterns=task["source_patterns"],
+                   source_level=task["source_level"], target_level=task["target_level"],
+                   processor_source_roots=task["source_roots"], target_java_home=str(home), release_level=release)
 
 
 def skipped_preparation_steps(modules) -> tuple[str, ...]:
@@ -359,7 +412,7 @@ def load_module_worlds(
             }
         )
         if (custom or snapshot.get("nativeArtifactCompile") or any(str(path) in local_outputs for path in factories)
-                or snapshot.get("compilerNativeSourcePasses") or _requires_native_compiler(
+                or _requires_native_compiler(
                     compiler, profile, configurations, target_home, main_jpms, release_level=main_release)
                 or any(p.is_relative_to(r) for p in replacements for r in snapshot["compileSourceRoots"])):
             modules[-1]["native_main_compile"] = True
@@ -421,6 +474,12 @@ def load_module_worlds(
                 for field in ("classpath", "module_path"):
                     settings[field] = [mapped for p in settings[field] if (mapped := views.get(p, p))]
         _compiler_tasks(modules[-1], snapshot, root, build_jdk, local_outputs)
+        if snapshot.get("compilerNativeSourcePasses"):
+            module = modules[-1]
+            if not module.get("native_main_compile") and _release_layers(module):
+                module["release_layers"] = True
+            else:
+                module["native_main_compile"] = True
     if dormant:
         next(m for m in modules if Path(m["module_root"]) == target)["dormant_language_roots"] = dormant
     bind_plugin_inputs(output, modules, target)

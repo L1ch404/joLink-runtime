@@ -235,7 +235,7 @@ def test_test_task_tree_does_not_dirty_main(tmp_path, system):
 @pytest.mark.mcp_java_e2e
 def test_maven_multirelease_keeps_versions_separate_when_editing_same_binary_name(tmp_path):
     env = environment(tmp_path)
-    root, _, config, _, _ = project_fixture(tmp_path, "maven", False)
+    root, _, config, app, port = project_fixture(tmp_path, "maven", False)
     config.write_text(config.read_text().replace("3.13.0</version></plugin>", """3.13.0</version>
 <configuration><useIncrementalCompilation>false</useIncrementalCompilation></configuration>
 <executions><execution><id>versioned</id><phase>compile</phase><goals><goal>compile</goal></goals>
@@ -247,26 +247,55 @@ def test_maven_multirelease_keeps_versions_separate_when_editing_same_binary_nam
     overlay = root / "alternate/example/Mode.java"
     overlay.parent.mkdir(parents=True)
     overlay.write_text(source.replace("BASE", "OVERLAY"))
+    app.write_text(app.read_text().replace("return Character.toString((char)s.read());", """
+       java.net.URL layer = App.class.getResource("/META-INF/versions/11/example/Mode.class");
+       String content = layer == null ? "" : new String(java.nio.file.Files.readAllBytes(
+           java.nio.file.Paths.get(layer.toURI())), "ISO-8859-1");
+       return new Mode().text()+":"+(layer == null ? "absent" : content.contains("EDITED") ? "new" : "old");"""))
+    test = root / "src/test/java/example/ReadyTest.java"
+    test.write_text(test.read_text().replace('System.getProperty("expected")', '"BASE:new"'))
     args = {"project_path": str(root)}
+
+    def observed():
+        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:{port}/", timeout=5) as response:
+            return response.read().decode()
+
     async def scenario():
         with (tmp_path / "mcp.log").open("w") as log:
             async with open_mcp_session(log, environment=env) as s:
                 first = await call_workflow(s, "java_compile", args)
-                assert first["ok"] and first["environment"]["backend"] == "maven_native", first
-                index, = (tmp_path/"cache").rglob("native-state.json")
-                output = index.parent / "workspace" / "0"
+                assert first["ok"] and first["environment"]["backend"] == "jdt", first
+                layer, = (tmp_path / "cache").rglob("bin/META-INF/versions/11/example/Mode.class")
+                output = layer.parents[4]
                 base = output / "example/Mode.class"
-                layer = output / "META-INF/versions/11/example/Mode.class"
                 original = base.read_bytes()
                 assert b"BASE" in original and int.from_bytes(original[6:8], "big") == 52
                 assert b"OVERLAY" in layer.read_bytes()
-            overlay.write_text(source.replace("BASE", "EDITED"))
+            async with open_mcp_session(log, environment=env) as s:
+                try:
+                    start = await call_workflow(s, "java_start_app", dict(args, main_class="example.App",
+                                                ready_port=port, launch_options={"jdwp_port": reserve_local_port()}))
+                    assert start.get("startup_state") == "ready" and observed() == "BASE:old", start
+                    overlay.write_text(source.replace("BASE", "EDITED"))
+                    result = await call_workflow(s, "java_run_tests", dict(args, tests=["example.ReadyTest"]))
+                    assert result.get("passed") and result["environment"]["backend"] == "jdt", result
+                    assert observed() == "BASE:old"
+                    for tool in ("java_apply_changes", "java_restart_app"):
+                        changed = await call_workflow(s, tool, {})
+                        assert changed.get("ok") and changed["compiled"] == 0, changed
+                        assert observed() == "BASE:new"
+                finally:
+                    await call_workflow(s, "java_stop_app", {})
             async with open_mcp_session(log, environment=env) as s:
                 edited = await call_workflow(s, "java_compile", args)
                 assert edited["ok"] and edited["environment"]["probe_cache_reused"], edited
+                assert edited["compiled"] == 0
                 assert b"EDITED" in layer.read_bytes() and int.from_bytes(layer.read_bytes()[6:8], "big") == 55
                 overlay.unlink()
                 deleted = await call_workflow(s, "java_compile", args)
                 assert deleted["ok"] and not layer.exists() and base.read_bytes() == original, deleted
+                overlay.write_text(source.replace("BASE", "RESTORED"))
+                added = await call_workflow(s, "java_compile", args)
+                assert added["compiled"] == 1 and b"RESTORED" in layer.read_bytes() and base.read_bytes() == original
                 assert (await call_workflow(s, "java_compile", args))["compiled"] == 0
     anyio.run(scenario)

@@ -14,6 +14,7 @@ final class ModuleWorkspace {
     boolean reopened;
     private IWorkspace workspace;
     private final Map<String, WorkerApplication> workers = new LinkedHashMap<>();
+    private final Map<IProject, IFolder> versionedOutputs = new LinkedHashMap<>();
 
     void initialize(java.nio.file.Path specification, boolean reuse, boolean refreshTests) throws Exception {
         Properties properties = new Properties();
@@ -55,6 +56,11 @@ final class ModuleWorkspace {
             String processors = properties.getProperty(prefix + "processors");
             String tests = properties.getProperty(prefix + "tests");
             String level = properties.getProperty(prefix + "level");
+            String owner = properties.getProperty(prefix + "versioned_output");
+            if (owner != null) {
+                versionedOutputs.put(workspace.getRoot().getProject(name),
+                        workspace.getRoot().getProject(owner).getFolder("bin/META-INF/versions/" + level));
+            }
             module.configureModules(properties.getProperty(prefix + "module_path"),
                     properties.getProperty(prefix + "patch_module"),
                     properties.getProperty(prefix + "add_reads"), properties.getProperty(prefix + "add_exports"),
@@ -70,6 +76,37 @@ final class ModuleWorkspace {
                     tests == null ? null : Paths.get(tests), restored.contains(name));
             module.configureProcessorSettings(properties.getProperty(prefix + "apt_settings"));
             workers.put(name, module);
+        }
+    }
+
+    private static void ensureParents(IContainer parent) throws CoreException {
+        if (!parent.exists() && parent instanceof IFolder folder) {
+            ensureParents(folder.getParent());
+            folder.create(true, true, null);
+        }
+    }
+
+    // A release project owns an independent JavaBuilder state. Only its
+    // versioned paths belong to the classpath seen by the application.
+    private void publishVersions(Map<IProject, OutputChanges> observers) throws CoreException {
+        for (var layer : versionedOutputs.entrySet()) {
+            var changes = observers.get(layer.getKey());
+            if (changes == null || changes.files.isEmpty()) continue;
+            var root = layer.getValue();
+            var owner = observers.get(root.getProject());
+            for (var entry : changes.files.entrySet()) {
+                var file = root.getFile(entry.getKey());
+                if (entry.getValue()) {
+                    if (file.exists()) file.delete(true, null);
+                } else {
+                    ensureParents(file.getParent());
+                    var input = layer.getKey().getFile("bin/" + entry.getKey()).getContents();
+                    if (file.exists()) file.setContents(input, true, false, null);
+                    else file.create(input, true, null);
+                }
+                owner.files.put(file.getProjectRelativePath().removeFirstSegments(1).toString(), entry.getValue());
+            }
+            changes.files.clear();
         }
     }
 
@@ -134,6 +171,8 @@ final class ModuleWorkspace {
         } finally {
             for (OutputChanges observer : observers.values()) workspace.removeResourceChangeListener(observer);
         }
+        if (!versionedOutputs.isEmpty())
+            workspace.run(m -> publishVersions(observers), monitor);
         double buildMs = (System.nanoTime() - started) / 1_000_000.0;
         long diagnosticStart = System.nanoTime();
         List<String> diagnostics = new ArrayList<>(), details = new ArrayList<>();
