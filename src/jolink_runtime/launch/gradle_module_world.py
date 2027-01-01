@@ -433,9 +433,10 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
         main = item["main"]
         compile = item["compileJava"]
         test = item.get("compileTestJava")
-        preparations = []
+        producers = [facts for _, source, task in source_sets(item)
+                     for facts in (source.get("resourcePreparation"), task.get("sourcePreparation")) if facts]
+        preparations = [] if native else producers
         if not native:
-            preparations.extend(task.get("sourcePreparation", {}) for task in (compile, test or {}))
             preparations.extend(task["compilerArgumentInputs"] for task in (compile, test or {})
                                 if "compilerArgumentInputs" in task)
         if item["projectDirectory"] == selected and "source_set" not in item:
@@ -565,7 +566,7 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
             # Native compilation also owns these producers. Watch the original
             # inputs, never invalidate the build with its own generated files.
             plan = modules[-1]["native_compile"]
-            stages.extend(t["sourcePreparation"] for _, _, t in source_sets(item) if "sourcePreparation" in t)
+            stages.extend(producers)
             for task in modules[-1]["compile_tasks"]:
                 if task.get("extra_trees"):
                     plan["extraInputTrees"] = _trees([*plan.get("extraInputTrees", ()), *task["extra_trees"]])

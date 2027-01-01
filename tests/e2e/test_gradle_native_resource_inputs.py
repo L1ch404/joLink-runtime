@@ -86,3 +86,67 @@ compileJava.doLast { file("events").append("x") }
         for entry in ("gradle_fast_test_bootstrap", "gradle_runtime_bootstrap"):
             assert events.count(f"operation={entry} stage=wrapper_startup") == 1
     anyio.run(scenario)
+
+
+@pytest.mark.mcp_java_e2e
+@pytest.mark.parametrize("native", [False, True])
+def test_template_behind_resource_producers_updates_app_and_tests(tmp_path, native):
+    env = environment(tmp_path)
+    root, _, build, _, port = project_fixture(tmp_path, "gradle", False)
+    template = root / "templates/value.txt"
+    template.parent.mkdir()
+    template.write_text("A")
+    build.write_text(build.read_text() + """
+def prepare = tasks.register('stageTemplate', Sync) {
+    from 'templates'
+    into layout.buildDirectory.dir("intermediate")
+}
+def generated = layout.buildDirectory.dir("final-resources")
+tasks.register('publishInfo', Copy) {
+    from prepare
+    into generated
+}
+sourceSets.main.resources.setSrcDirs([generated])
+processResources.dependsOn publishInfo
+""" + ("compileJava.doLast { file('native').append('x') }\n" if native else ""))
+    test = root / "src/test/java/example/ReadyTest.java"
+    test.write_text(test.read_text().replace('System.getProperty("expected")',
+                    'new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("templates/value.txt")))'))
+    backend = "gradle_native" if native else "jdt"
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                async def call(tool, **kw):
+                    r = await call_workflow(session, tool, dict(project_path=str(root), **kw))
+                    assert r.get("ok"), r
+                    return r
+
+                def value():
+                    with urlopen(f"http://127.0.0.1:{port}", timeout=5) as response:
+                        return response.read().decode()
+
+                async def run():
+                    r = await call("java_run_tests", tests=["example.ReadyTest"])
+                    assert r["passed"] and r["environment"]["backend"] == backend, r
+                    return r
+
+                try:
+                    await call("java_compile")
+                    await call("java_start_app", main_class="example.App", ready_port=port,
+                               launch_options={"jdwp_port": reserve_local_port()})
+                    assert value() == "A"
+                    template.write_text("B")
+                    await call("java_apply_changes")
+                    assert value() == "B"
+                    await run()
+                    template.write_text("C")
+                    await run()
+                    assert (await run())["compiled"] == 0
+                    assert value() == "B"
+                    await call("java_restart_app")
+                    assert value() == "C"
+                finally:
+                    await call("java_stop_app")
+
+    anyio.run(scenario)

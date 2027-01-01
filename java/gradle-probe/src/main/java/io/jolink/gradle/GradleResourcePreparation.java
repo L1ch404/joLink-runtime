@@ -22,6 +22,18 @@ final class GradleResourcePreparation {
                 inputs.add(root.getAbsolutePath());
             });
         }
+        // The copy may read a generated directory. The template is an input
+        // of its producer, not of ProcessResources itself. Preserve file-tree
+        // selectors even when a producer currently has no matching files.
+        DeclaredOutputs.Inputs upstream = new DeclaredOutputs.Inputs();
+        upstream.files.addAll(inputs);
+        upstream.followProducers(task, new LinkedHashSet<>(), new LinkedHashSet<>());
+        upstream.files.removeAll(inputs);
+        if (!upstream.files.isEmpty() || !upstream.trees.isEmpty()) {
+            Map<String, Object> facts = new LinkedHashMap<>();
+            upstream.exportTo(facts);
+            model.put("resourcePreparation", facts);
+        }
         List<String> outputs = new ArrayList<>();
         for (File output : task.getOutputs().getFiles().getFiles()) {
             outputs.add(output.getCanonicalPath());
