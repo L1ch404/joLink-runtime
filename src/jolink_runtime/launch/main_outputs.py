@@ -124,10 +124,27 @@ class MainOutputs:
         self._set_runtime(plan)
         return True
 
-    def runtime_classpath(self, entries):
+    @property
+    def _outputs(self):
         root = Path(self.directory.name)
-        outputs = {path: root / name for path, name in self._modules.items() if name in self.names}
-        return self._runtime.resolve(entries, outputs)
+        return {path: root / name for path, name in self._modules.items() if name in self.names}
+
+    def runtime_classpath(self, entries):
+        return self._runtime.resolve(entries, self._outputs)
+
+    @property
+    def module_metadata(self):
+        return {name: info for name, info in self.producer.module_metadata.items() if name in self.names}
+
+    def module_runtime_scopes(self):
+        main = (p for p in self.producer.projects if p["name"] in self.names)
+        return self._runtime.module_scopes(main, self._outputs)
+
+    def capture_runtime_module_packages(self):
+        # The live JVM sees the publication, not the compiler's mutable bins.
+        packages = self.producer.capture_runtime_module_packages()
+        return {output: packages[self.producer._outputs[key]] for key, output in self._outputs.items()
+                if self.producer._outputs[key] in packages}
 
     def class_file(self, key):
         return key.split("/", 1)[1], Path(self.directory.name) / key

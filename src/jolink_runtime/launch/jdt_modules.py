@@ -65,6 +65,15 @@ class RuntimeClasspath:
         key = str(Path(entry))
         return self.aliases.get(key, key)
 
+    def module_scopes(self, projects, outputs):
+        return {project["name"]: {
+            "output": outputs[str(Path(project["output_directory"]))],
+            "module_path": tuple(outputs.get(self.canonical(p), Path(p))
+                                 for p in project.get("module_path", ())),
+            "resources": tuple(Path(p) for p in self.resources.get(str(Path(project["output_directory"])), ())),
+            "scope": project.get("scope", "main"),
+        } for project in projects}
+
     def resolve(self, entries, outputs, generated=None):
         generated = generated or {}
         result = []
@@ -373,13 +382,7 @@ class ModuleCompileSession(PersistentJdtCompileSession):
         return self._runtime.resolve(entries, self._outputs, self.stages.paths if self.stages else None)
 
     def module_runtime_scopes(self):
-        return {project["name"]: {
-            "output": self._outputs[str(Path(project["output_directory"]))],
-            "module_path": tuple(self._outputs.get(self._runtime.canonical(p), Path(p))
-                                 for p in project.get("module_path", ())),
-            "resources": tuple(Path(p) for p in self._runtime.resources.get(str(Path(project["output_directory"])), ())),
-            "scope": project.get("scope", "main"),
-        } for project in self.projects}
+        return self._runtime.module_scopes(self.projects, self._outputs)
 
     def _prepare_worker_command(self):
         # Reuse the existing JVM command/configuration materialization once.

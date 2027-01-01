@@ -730,10 +730,10 @@ def test_method_only_edit_after_reopen_is_incremental(tmp_path, reactor):
 
                         previous = build_events(log_path)
                         observations[key + "_method_application"] = applied = await application(session, dict(action="restart", timeout=30))
-                        assert applied.get("compiled") == 1, applied
-                        assert applied.get("environment", {}).get("build_kind") == "INCREMENTAL", applied
+                        assert applied.get("compiled") == 0, applied
+                        assert applied.get("environment", {}).get("build_kind") is None, applied
                         assert applied.get("method") == "hotswap", applied
-                        observations[key + "_application_build"] = assert_incremental_one(log_path, previous)
+                        assert build_events(log_path) == previous, "Apply must consume the tested main delta"
                         status = await call(session, "java_status", dict(action="status"))
                         assert status["app"].get("pid") == started["pid"], (started, status)
                         assert _http(port) == expected(value)

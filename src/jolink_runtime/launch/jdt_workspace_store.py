@@ -182,7 +182,7 @@ def main_identity(identity):
     modules = options.get("modules")
     if not modules or not options.get("split_tests"):
         return None
-    if any(m.get("module_name") or m.get("generation_stage") or
+    if any(m.get("generation_stage") or
            m.get("test_compiler", {}).get("generation_stage") for m in modules.values()):
         return None
     main = {k: v for k, v in options.items() if not k.startswith("test_")
