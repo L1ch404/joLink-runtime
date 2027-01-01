@@ -123,6 +123,15 @@ def test_modern_property_container_accepts_named_property_entries(project):
 
 
 @pytest.mark.parametrize("kind", ["unit", "it"])
+def test_provider_report_path_is_not_a_test_selector_or_system_property(project, kind):
+    options = "<properties><property><name>maven.testng.output.dir</name><value>reports</value></property></properties>"
+    assert runtime_options(execution(kind, extra=options), project) == runtime_options(execution(kind), project)
+    with pytest.raises(FastTestError) as error:
+        runtime_options(execution(kind, extra=options.replace("maven.testng.output.dir", "custom.invocation")), project)
+    assert error.value.context["unsupported_configuration_names"] == ["properties.custom.invocation"]
+
+
+@pytest.mark.parametrize("kind", ["unit", "it"])
 def test_listener_names_belong_to_the_selected_execution_not_a_compiler(project, kind):
     properties = """<properties>
         <property><name>listener</name><value>demo.Z, demo.A</value></property>

@@ -298,6 +298,10 @@ def test_framework_filters_are_executed_not_only_exported(tmp_path, framework):
         listener = ET.SubElement(ET.SubElement(config, "properties"), "property")
         ET.SubElement(listener, "name").text = "listener"
         ET.SubElement(listener, "value").text = "example.FilterTest$Trace"
+    if framework == "testng":
+        output = ET.SubElement(ET.SubElement(config, "properties"), "property")
+        ET.SubElement(output, "name").text = "maven.testng.output.dir"
+        ET.SubElement(output, "value").text = "${project.basedir}/target/provider-reports"
     xml.write(pom, encoding="utf-8")
     if framework == "junit4":
         annotations = (

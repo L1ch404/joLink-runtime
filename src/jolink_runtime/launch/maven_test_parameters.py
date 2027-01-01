@@ -51,6 +51,10 @@ REPORTING = {
 # Discovery via the project's real classpath, not Maven artifact name heuristics.
 PROVIDER_HINTS = {"junitArtifactName", "testNGArtifactName", "junitPlatformArtifactName"}
 
+# Like reportsDirectory, these do not change which tests run. TestNG writes
+# to the private attempt directory, never into a native report directory.
+PROVIDER_REPORTING = {"maven.testng.output.dir"}
+
 # These require a different source/output layout, a suite, or a provider lifecycle.
 # Keep them visible to the audit, but don't claim the standalone Runner implements them.
 NATIVE_ONLY = {

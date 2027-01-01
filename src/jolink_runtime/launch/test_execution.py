@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import compile_observation as observation
 from .fast_test import FastTestError
-from .maven_test_parameters import DEVELOPMENT, DIRECT, RESOLVED
+from .maven_test_parameters import DEVELOPMENT, DIRECT, PROVIDER_REPORTING, RESOLVED
 from .source_selection import ant_pattern
 from .test_output import TestOutputLog
 from .toolchain import java_executable_path
@@ -212,7 +212,7 @@ def runtime_options(execution, project, *, java_home=None):
     # run in a fresh JVM with test classes before main and no Maven parent.
     # Non-forking builds already report the forkCount/forkMode adjustment.
     provider_properties = _system_properties(config, "properties")
-    unsupported.update("properties." + str(key) for key in provider_properties
+    unsupported.update("properties." + str(key) for key in provider_properties.keys() - PROVIDER_REPORTING
                        if key not in {"configurationParameters", "listener", "usedefaultlisteners"})
     if unsupported:
         raise FastTestError(
