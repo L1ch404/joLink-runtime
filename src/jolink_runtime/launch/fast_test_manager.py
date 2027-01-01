@@ -1286,6 +1286,8 @@ class FastTestManager:
             for value in unsupported_test_compiler
             if value not in {
                 "testCompile.parameters", "testParameters", "testCompile.proc",
+                # ModuleConfiguration resolves this per execution, independently of Surefire.
+                "testCompile.useModulePath",
                 "testCompile.enablePreview", "enablePreview",
                 "testCompile.annotationProcessorPaths",
                 "testCompile.annotationProcessorPathsUseDepMgmt",

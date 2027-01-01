@@ -16,7 +16,7 @@ from urllib.request import urlopen
 import anyio
 import pytest
 
-from java_support import open_mcp_session, require_real_mcp_java_e2e, reserve_local_port
+from java_support import call_workflow, open_mcp_session, require_real_mcp_java_e2e, reserve_local_port
 from test_lombok_configuration import _write
 
 
@@ -214,6 +214,29 @@ def _native_launch(native, system, reactor, java, env, expected, log, *, run_tas
 ])
 def test_jpms_native_test_and_application_lifecycle(tmp_path, system, reactor, patch_tests):
     _run_jpms_lifecycle(tmp_path, system, reactor, patch_tests)
+
+
+@pytest.mark.parametrize("compiler_modules", [False, True])
+def test_maven_test_compile_module_path_is_independent_of_surefire(tmp_path, compiler_modules):
+    project, app, _, _, _, _, env = _fixture(tmp_path, "maven", False, False)
+    pom = project / "pom.xml"
+    pom.write_text(pom.read_text().replace("<version>3.11.0</version>", f"""<version>3.11.0</version>
+        <executions><execution><id>default-testCompile</id><configuration>
+        <useModulePath>{str(compiler_modules).lower()}</useModulePath>
+        </configuration></execution></executions>"""))
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                selected = dict(project_path=str(app), tests=["example.ModuleTest"])
+                result = await call_workflow(session, "java_run_tests", selected)
+                assert result.get("passed") and result["environment"]["backend"] == "jdt", result
+                saved = next((tmp_path / "cache").rglob("fast-test/*/build-world.json"))
+                module = json.loads(saved.read_text())["world"]["modules"][0]
+                assert module["module_name"] == "example.app"
+                assert bool(module["test_compiler"]["patch_module"]) == compiler_modules
+                assert (await call_workflow(session, "java_run_tests", selected))["compiled"] == 0
+    anyio.run(scenario)
 
 
 def _run_jpms_lifecycle(tmp_path, system, reactor, patch_tests, *, legacy_surefire=False, run_module=None,
