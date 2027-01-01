@@ -39,7 +39,8 @@ def test_explicit_classes_with_unused_execution_and_extra_classpath(
 <properties><maven.compiler.source>8</maven.compiler.source><maven.compiler.target>8</maven.compiler.target><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
 <dependencies><dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency></dependencies>
 <build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version>
-<configuration><includes><include>**/Other.java</include></includes><excludes><exclude>**/Selected*.java</exclude></excludes>
+<configuration><childDelegation>{str(maven_incremental).lower()}</childDelegation>
+<includes><include>**/Other.java</include></includes><excludes><exclude>**/Selected*.java</exclude></excludes>
 <additionalClasspathElements><additionalClasspathElement>extra-runtime</additionalClasspathElement></additionalClasspathElements></configuration>
 <executions><execution><id>unused</id><configuration><runOrder>random</runOrder><argLine>-Dunused=must-not-apply</argLine></configuration></execution></executions>
 </plugin><plugin><artifactId>maven-failsafe-plugin</artifactId><configuration>
@@ -47,10 +48,16 @@ def test_explicit_classes_with_unused_execution_and_extra_classpath(
 </plugin><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version>
 <configuration><useIncrementalCompilation>{str(maven_incremental).lower()}</useIncrementalCompilation></configuration>
 </plugin></plugins></build></project>""")
+    (main.parent / "Shadow.java").write_text(
+        'package example; public class Shadow { public static String origin(){return "main";} }')
+    (tests / "Shadow.java").write_text(
+        'package example; public class Shadow { public static String origin(){return "test";} }')
     for name in ("SelectedOne", "SelectedTwo"):
         (tests / f"{name}.java").write_text(f"""package example; public class {name} {{
 @org.junit.Test public void selected() throws Exception {{
  org.junit.Assert.assertEquals(1,Value.get());
+ org.junit.Assert.assertEquals("test",Shadow.origin());
+ org.junit.Assert.assertSame(getClass().getClassLoader(),Thread.currentThread().getContextClassLoader());
  org.junit.Assert.assertNull(System.getProperty("unused"));
  try(java.io.InputStream input=getClass().getClassLoader().getResourceAsStream("fixture.txt")) {{
   org.junit.Assert.assertNotNull(input); org.junit.Assert.assertEquals('r',input.read());

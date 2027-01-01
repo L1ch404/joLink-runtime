@@ -208,8 +208,9 @@ def runtime_options(execution, project, *, java_home=None):
     provider_entries = tuple(Path(p) for p in execution.get("providerRuntimeClasspath", ()))
     if execution.get("pluginDependencies") and "providerRuntimeClasspath" not in execution:
         unsupported.add("pluginDependencies")
-    if _text(config, "childDelegation", "false").lower() == "true":
-        unsupported.add("childDelegation")
+    # childDelegation controls Maven's isolated loader. Explicit selections
+    # run in a fresh JVM with test classes before main and no Maven parent.
+    # Non-forking builds already report the forkCount/forkMode adjustment.
     provider_properties = _system_properties(config, "properties")
     unsupported.update("properties." + str(key) for key in provider_properties
                        if key not in {"configurationParameters", "listener", "usedefaultlisteners"})

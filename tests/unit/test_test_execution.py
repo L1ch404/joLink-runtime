@@ -106,6 +106,15 @@ def test_system_loader_transport_flag_does_not_reject_standalone_runner(project)
     assert disabled == enabled
 
 
+@pytest.mark.parametrize("kind", ["unit", "it"])
+def test_child_delegation_is_local_to_mavens_loader(project, kind):
+    plain = runtime_options(execution(kind), project)
+    assert runtime_options(execution(kind, extra="<childDelegation>true</childDelegation>"), project) == plain
+    _, adjusted = runtime_options(execution(kind, extra=
+        "<childDelegation>true</childDelegation><forkCount>0</forkCount>"), project)
+    assert "forkCount" in adjusted
+
+
 def test_modern_property_container_accepts_named_property_entries(project):
     e = execution(
         extra="<systemPropertyVariables>\n<property><name>path</name><value>folder</value></property>\n</systemPropertyVariables>"
