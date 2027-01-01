@@ -542,6 +542,30 @@ def test_legacy_surefire_default_keeps_classpath_tests(tmp_path):
     _run_jpms_lifecycle(tmp_path, "maven", False, False, legacy_surefire=True)
 
 
+@pytest.mark.parametrize("system", ["maven", "gradle"])
+def test_removed_requires_rejects_untouched_consumers_and_can_recover(tmp_path, system):
+    _, app, _, _, _, _, env = _fixture(tmp_path, system, False, True)
+    descriptor = app / "src/main/java/module-info.java"
+    good = descriptor.read_text()
+    args = dict(project_path=str(app))
+
+    async def scenario():
+        with (tmp_path / "graph.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                cold = await call_workflow(session, "java_compile", args)
+                assert cold["ok"] and cold["environment"]["backend"] == "jdt", cold
+                descriptor.write_text(good.replace("requires jdk.httpserver;", ""))
+                failed = await call_workflow(session, "java_compile", args)
+                assert not failed["ok"] and "httpserver" in str(failed), failed
+                descriptor.write_text(good)
+                result = await call_workflow(session, "java_run_tests", dict(args, tests=["example.ModuleTest"]))
+                assert result["passed"] and result["environment"]["backend"] == "jdt", result
+            async with open_mcp_session(log, environment=env) as session:
+                result = await call_workflow(session, "java_compile", args)
+                assert result["ok"] and result["compiled"] == 0, result
+    anyio.run(scenario)
+
+
 def test_module_descriptor_edit_refreshes_test_and_restarts_runtime(tmp_path):
     project, app, source, test_source, expected_file, java, env = _fixture(tmp_path, "maven", False, True)
     old = 'return String.valueOf(Service.class.getModule().getName())+"|"+upstream()+"|"+hidden()+"|"+resource();'

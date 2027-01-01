@@ -81,6 +81,25 @@ def test_both_consumers_use_the_same_compiler_identity_rules(plan, field, value)
     assert new_launch != old_launch
 
 
+def test_module_graph_changes_invalidate_the_right_scope(plan, tmp_path):
+    main, tests = tmp_path / "module-info.java", tmp_path / "tests/module-info.java"
+    tests.parent.mkdir()
+    main.write_text("module app { requires java.sql; }")
+    tests.write_text("module checks { requires app; }")
+    plan = modules_plan(plan)
+    target = dict(plan.modules[-1], module_descriptor=str(main), test_compiler={"module_descriptor": str(tests)})
+    plan = replace(plan, modules=(*plan.modules[:-1], target))
+    world = world_for(plan)
+    before = shared.test_compilation_configuration(world)
+    assert before["binary_inputs"] == shared.launch_compilation_configuration(plan)["binary_inputs"]
+    tests.write_text("module checks { requires app; requires java.sql; }")
+    changed = shared.test_compilation_configuration(world)
+    assert changed["test_binary_inputs"] != before["test_binary_inputs"]
+    assert changed["binary_inputs"] == before["binary_inputs"]
+    main.write_text("module app {}")
+    assert changed["binary_inputs"] != shared.test_compilation_configuration(world)["binary_inputs"]
+
+
 @pytest.mark.parametrize("scope", ["main", "test"])
 def test_split_project_settings_reach_identity_and_constructor(plan, tmp_path, scope):
     plan = modules_plan(plan)

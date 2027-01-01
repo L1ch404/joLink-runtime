@@ -168,9 +168,17 @@ def capture_compilation_configuration(*, target_java_home, modules=(), target_mo
     outputs.update(str(Path(p)) for scope in scopes for p in scope.get("generation_stage", {}).get("outputs", ()))
     # Fingerprint each binary once. Tests depend on main, but an application
     # must not need the test classpath in order to recognize identical main.
-    def fingerprint(paths):
+    # A requires/exports edit can invalidate untouched sources even when the
+    # module name, path and library entries are unchanged. Only on Probe misses.
+    descriptors = {s["module_descriptor"] for s in scopes if s.get("module_descriptor")}
+    main_descriptors = {s["module_descriptor"] for s in options.get("modules", {}).values()
+                        if not s.get("test_only") and s.get("module_descriptor")}
+    if not scopes and options.get("module_descriptor"):
+        main_descriptors.add(options["module_descriptor"])
+    test_descriptors = descriptors - main_descriptors
+    def fingerprint(paths, descriptors):
         return build_world_fingerprint(
-            configuration_inputs=(),
+            configuration_inputs=descriptors,
             javac_executable=target_java_home / "bin" / ("javac.exe" if os.name == "nt" else "javac"),
             compile_classpath=(Path(p) for p in paths if str(Path(p)) not in outputs),
         )
@@ -186,8 +194,8 @@ def capture_compilation_configuration(*, target_java_home, modules=(), target_mo
         *(p for scope in scopes for key in ("classpath", "test_classpath", "processor_entries", "lombok_entries")
           for p in scope.get(key, ()) if p not in main),
     ))
-    return {"options": options, "binary_inputs": fingerprint(main),
-            **({"test_binary_inputs": fingerprint(extra)} if extra else {}),
+    return {"options": options, "binary_inputs": fingerprint(main, main_descriptors),
+            **({"test_binary_inputs": fingerprint(extra, test_descriptors)} if extra or test_descriptors else {}),
             **({"lombok": lombok} if lombok else {})}
 
 
