@@ -35,6 +35,12 @@ final class PostTestExecution {
         if (!tests.startsWith(build) || tests.equals(build)) return "native";
         Path main = new File(project.getBuild().getOutputDirectory()).getCanonicalFile().toPath();
         boolean isolated = main.startsWith(build) && !main.startsWith(tests) && !tests.startsWith(main);
+        // Neither goal produces Java classes. Keep their position in the plan:
+        // cleanup changes Maven's source roots, and a failed check must still fail.
+        if (isolated && "org.codehaus.gmavenplus:gmavenplus-plugin:removeTestStubs".equals(goal))
+            return "cleanup";
+        if (isolated && "org.apache.maven.plugins:maven-enforcer-plugin:enforce".equals(goal))
+            return "check";
         // Additional language compilers can run after javac in test-compile.
         // Only stage those that explicitly consume test sources and write to
         // this project's test output, not arbitrary plugin working directories.

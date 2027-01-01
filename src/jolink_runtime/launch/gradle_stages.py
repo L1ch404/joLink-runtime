@@ -12,6 +12,7 @@ from .contracts import BuildOperationSpec
 from .gradle_probe import gradle_task_command
 from .java_source_layout import source_relative_path
 from .jdt_compile_session import JdtCompileError
+from .jdt_modules import merge_build_frames
 from .jdt_workspace_store import _atomic_json
 from .process_supervisor import AttemptToken, ProcessSupervisor
 from .source_selection import SourceSelection, selected_files
@@ -177,14 +178,4 @@ class GradleStages:
                 self.previous.clear()
                 break
         _atomic_json(self.index, self.previous)
-        result = dict(frames[-1])
-        for key in ("changed_classes", "deleted_classes", "changed_resources", "deleted_resources",
-                    "compiled_source_units", "deleted_source_units"):
-            result[key] = [item for f in frames for item in f[key]]
-        for key in ("elapsed_ms", "diagnostics_ms"):
-            result[key] = sum(f[key] for f in frames)
-        observed = {f["actual_build_kind"] for f in frames}
-        result["actual_build_kind"] = next((k for k in ("FULL", "INCREMENTAL") if k in observed), None)
-        result["build_diagnostics"] = dict(result["build_diagnostics"],
-            decisions=[d for f in frames for d in f["build_diagnostics"].get("decisions", ())])
-        return result
+        return merge_build_frames(frames)

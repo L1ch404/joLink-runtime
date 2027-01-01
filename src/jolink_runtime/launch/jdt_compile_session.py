@@ -1570,10 +1570,13 @@ class PersistentJdtCompileSession:
                     self._source_collision()
                 planned[private] = content
             retained = set(owners) | set(planned)
+            before_tests = getattr(self, "before_tests", None)
             for source in selected:
                 old = self._source_map.pop(source, None)
                 self._source_stamps.pop(source, None)
                 if old is not None and old not in retained:
+                    if before_tests:
+                        before_tests.invalidate()
                     old.unlink(missing_ok=True)
                     touched.append(old.relative_to(self.private_project).as_posix())
             for source, (private, content) in selected.items():
@@ -1581,6 +1584,8 @@ class PersistentJdtCompileSession:
                     continue
                 original = private.read_bytes() if private.is_file() else None
                 self._remember_source(source, private)
+                if before_tests:
+                    before_tests.observe_source(private, original, content, source in config_changed)
                 if content == original:
                     if source in config_changed:
                         touched.append(private.relative_to(self.private_project).as_posix())

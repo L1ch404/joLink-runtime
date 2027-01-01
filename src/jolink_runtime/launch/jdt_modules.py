@@ -34,7 +34,7 @@ def compilation_modules(modules):
         "output_directory", "test_output_directory", "classpath", "test_classpath",
         "source_encoding", "source_level", "target_level", "release_level", "target_java_home", "method_parameters",
         "processor_entries", "processor_names", "processor_options", "lombok_entries", "test_compiler",
-        "generated_source_directory", "generation_stage",
+        "generated_source_directory", "generation_stage", "precompile", "test_compiler_inputs",
         "processor_source_roots", "processor_output_roots", "processor_cache_files",
         "module_name", "module_descriptor", "module_path", "patch_module", "add_reads", "add_exports",
         "add_modules", "enable_preview",
@@ -92,6 +92,20 @@ def main_projects(projects, target_name):
     return selected
 
 
+def merge_build_frames(frames):
+    result = dict(frames[-1])
+    for key in ("changed_classes", "deleted_classes", "changed_resources", "deleted_resources",
+                "compiled_source_units", "deleted_source_units"):
+        result[key] = [item for f in frames for item in f[key]]
+    for key in ("elapsed_ms", "diagnostics_ms"):
+        result[key] = sum(f[key] for f in frames)
+    observed = {f["actual_build_kind"] for f in frames}
+    result["actual_build_kind"] = next((k for k in ("FULL", "INCREMENTAL") if k in observed), None)
+    result["build_diagnostics"] = dict(result["build_diagnostics"],
+        decisions=[d for f in frames for d in f["build_diagnostics"].get("decisions", ())])
+    return result
+
+
 class ModuleCompileSession(PersistentJdtCompileSession):
     def __init__(
         self,
@@ -124,6 +138,7 @@ class ModuleCompileSession(PersistentJdtCompileSession):
             self.stages = GradleStages(self.root, self.projects, Path(generation_java_home), self.split_tests)
 
     def _layout(self, modules):
+        self.before_tests = None
         self.modules = modules
         split_tests = self.split_tests
         self._module_destinations = {}
@@ -141,7 +156,8 @@ class ModuleCompileSession(PersistentJdtCompileSession):
                     else module.get("test_source_roots", ()),
                 }
             )
-            if split_tests and (module.get("test_source_roots") or module.get("test_compiler", {}).get("generation_stage")):
+            test = module.get("test_compiler", {})
+            if split_tests and (module.get("test_source_roots") or test.get("generation_stage") or test.get("precompile")):
                 self.projects.append(
                     {
                         **module,
@@ -229,6 +245,8 @@ class ModuleCompileSession(PersistentJdtCompileSession):
     def generation_pending(self):
         if (self.working_compile_state == "failed" if self.main_only else self.tests_pending):
             return True
+        if self.before_tests and not self.main_only:
+            return self.before_tests.pending()
         return self.stages is not None and self.stages.pending(self._main_projects if self.main_only else None)
 
     def _build_frame(self, client, kind, touched_sources):
@@ -241,6 +259,27 @@ class ModuleCompileSession(PersistentJdtCompileSession):
         if self.stages:
             return self.stages.build(client, kind, touched_sources, super()._build_frame,
                                      selected=selected)
+        if self.before_tests:
+            submit = super()._build_frame
+
+            def batch(names, refresh=False):
+                paths = [p for p in touched_sources if p.partition("/")[0] in names]
+                selector = "\t@" + ("+" if refresh else "") + ",".join(sorted(names))
+                return submit(client, kind, paths, selector)
+
+            tests = {p["name"] for p in self.projects if p.get("precompile")}
+            first = batch(selected or {p["name"] for p in self.projects} - tests)
+            if kind == "FULL" or not first.get("compile_ok") or first.get("changed_resources") or first.get("deleted_resources"):
+                self.before_tests.invalidate()
+            if selected or not first.get("compile_ok"):
+                return first
+            refreshed = self.before_tests.prepare_tests() is not None
+            last = batch(tests, refreshed)
+            if not last.get("operation_ok"):
+                return last
+            if refreshed:
+                last["changed_resources"].extend(name + "/precompiled" for name in tests)
+            return merge_build_frames([first, last])
         batch = ""
         if selected:
             batch = "\t@" + ",".join(sorted(selected))
@@ -358,6 +397,9 @@ class ModuleCompileSession(PersistentJdtCompileSession):
                     Path(module["target_java_home"]), target_level
                 )
             )
+            if module.get("precompile"):
+                (self.private_project / name / "precompiled").mkdir(parents=True, exist_ok=True)
+                entries.append("workspace:/" + name + "/precompiled")
             for entry in module["classpath"]:
                 local = names.get(str(Path(entry)))
                 if entry in generated:

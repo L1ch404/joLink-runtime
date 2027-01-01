@@ -46,8 +46,10 @@ def _bind_test_compilers(module, inputs, dormant):
                                                if k != language]
             module["post_test_kinds"] = kinds = [k for k in kinds if k != language]
     if language in kinds or "before-test-compiler" in kinds:
-        # Java tests may reference these classes. Keep Maven execution order.
-        module["native_test_compile"] = True
+        # Keep the original plan intact for fallback. Only a known language
+        # compiler has a test output that can feed the next JavaBuilder batch.
+        if "before-test-compiler" in kinds:
+            module["native_test_compile"] = True
         module["test_compiler_inputs"] = inputs
         module["post_test_inputs"] = list(dict.fromkeys((*module["post_test_inputs"], *inputs)))
 

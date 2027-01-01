@@ -516,6 +516,8 @@ class FastTestManager:
                 attempt.compile_details.update(getattr(project, "compile_details", {}))
                 if isinstance(project.compiler, (ModuleCompileSession, NativeCompileSession)):
                     project.compiler.main_only = attempt.compile_scope == "main"
+                    if getattr(project.compiler, "before_tests", None):
+                        project.compiler.before_tests.attempt = attempt
                 attempt.compile_backend = getattr(project.compiler, "strategy", None)
                 ensure_ms = round(
                     (time.monotonic() - ensure_started) * 1000, 1
@@ -599,7 +601,7 @@ class FastTestManager:
                     return
                 attempt.require_not_cancelled()
                 if (attempt.compile_scope == "test" and getattr(project, "test_post", None)
-                        and "test-compiler" in project.test_post.kinds):
+                        and project.test_post.kinds.intersection({"test-compiler", "check"})):
                     project.test_post.ensure(project, attempt, self._supervisor)
                 if attempt.compile_scope:
                     attempt.state = "compiled" if attempt.compile_ms is not None else "up_to_date"
@@ -789,8 +791,10 @@ class FastTestManager:
         workspace, compiler = pair
         try:
             compiler.start(reuse_workspace=True, build_on_reuse=False)
+            snapshot = self._cache.model_snapshot(world)
+            MavenTestPost.bind_precompiler(world, compiler, snapshot, build_jdk, self._supervisor, None)
             self._project = self._project_from_world(world=world, build_jdk=build_jdk, compiler=compiler,
-                workspace=workspace, configuration_snapshot=self._cache.model_snapshot(world),
+                workspace=workspace, configuration_snapshot=snapshot,
                 compile_backend=None, worker_java=worker_java)
         except Exception:
             compiler.close()
@@ -958,7 +962,8 @@ class FastTestManager:
             gradle_native = config.get("gradle_native", False)
             jdt = not (gradle_native or config.get("maven_native"))
 
-        mixed = gradle_native or (not jdt and project.build_system == "maven")
+        mixed = gradle_native or (project.build_system == "maven" and (
+            not jdt or any(m.get("test_compiler_inputs") for m in getattr(model, "modules", ()))))
         extensions = GradleNativeSession.source_suffixes if mixed else (".java",)
         roots = list(model.test_source_roots)
         if mixed and not gradle_native:
@@ -1658,6 +1663,7 @@ class FastTestManager:
             build_java_home=build_jdk.home,
         ):
             observation.workspace_claimed(True, "live_session")
+            MavenTestPost.bind_precompiler(world, previous.compiler, configuration_snapshot, build_jdk, self._supervisor, attempt)
             self._cache.save(world, build_jdk, configuration_snapshot=configuration_snapshot)
             project = self._project_from_world(world=world, build_jdk=build_jdk,
                 compiler=previous.compiler, workspace=previous.workspace_lease,
@@ -1669,6 +1675,7 @@ class FastTestManager:
         self._drop_project()
         workspace, compiler = self._open_compiler(world.build_system, world, world.compilation_configuration,
                                                  candidate, worker_java, build_jdk)
+        MavenTestPost.bind_precompiler(world, compiler, configuration_snapshot, build_jdk, self._supervisor, attempt)
         return self._run_compiler_initialization_transaction(
             attempt=attempt,
             compiler=compiler,
@@ -1780,7 +1787,9 @@ class FastTestManager:
     def _project_from_world(*, world, build_jdk, compiler, workspace, configuration_snapshot, compile_backend,
                             test_post=None, worker_java=None):
         post = test_post or MavenTestPost.create(world, compiler, configuration_snapshot)
+        before = getattr(compiler, "before_tests", None)
         classpath = (
+            *(before.test_outputs.values() if before else ()),
             *(compiler.runtime_classpath(world.resource_roots) if compile_backend in {"gradle_native", "maven_native"}
               else (path for path in world.resource_roots if path.is_dir())),
             *(compiler.runtime_classpath(world.test_runtime_classpath) if world.modules else world.test_runtime_classpath),

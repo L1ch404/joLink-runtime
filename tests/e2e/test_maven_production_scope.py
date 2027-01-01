@@ -113,6 +113,87 @@ def _require_kotlin():
         pytest.skip("Requires cached Kotlin Maven plugin and stdlib 2.2.20")
 
 
+def test_check_reads_jdt_test_classes_and_failure_does_not_run_tests(tmp_path):
+    env = environment(tmp_path)
+    root = make_test_project(tmp_path, reserve_local_port())
+    pom = root / "pom.xml"
+    configured = pom.read_text().replace("</plugins>", """<plugin>
+      <artifactId>maven-enforcer-plugin</artifactId><version>3.5.0</version>
+      <executions><execution><id>check-output</id><phase>test-compile</phase>
+      <goals><goal>enforce</goal></goals><configuration><rules><requireFilesExist>
+      <files><file>${project.build.testOutputDirectory}/example/ReadyTest.class</file></files>
+      </requireFilesExist></rules></configuration></execution></executions></plugin></plugins>""")
+    pom.write_text(configured)
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                async def run():
+                    return await call_workflow(session, "java_run_tests", dict(
+                        project_path=str(root), tests=["example.ReadyTest"]))
+                first = await run()
+                assert first.get("passed") and first["environment"]["backend"] == "jdt", first
+                assert "post_test" in first["timing_ms"]
+                assert not (root / "target/test-classes/example/ReadyTest.class").exists()
+                warm = await run()
+                assert warm.get("passed") and "post_test" not in warm["timing_ms"], warm
+                pom.write_text(configured.replace("ReadyTest.class", "Missing.class"))
+                failed = await run()
+                assert failed.get("error_code") == "MAVEN_TEST_POST_FAILED", failed
+                assert "runner" not in failed["timing_ms"]
+                pom.write_text(configured)
+                assert (await run()).get("passed")
+
+    anyio.run(scenario)
+
+
+def test_groovy_after_java_keeps_cleanup_and_refreshes_only_changed_inputs(tmp_path):
+    env = environment(tmp_path)
+    repo = Path.home() / ".m2/repository"
+    if not all((repo / item).is_file() for item in (
+        "org/apache/groovy/groovy/4.0.22/groovy-4.0.22.jar",
+        "org/codehaus/gmavenplus/gmavenplus-plugin/3.0.2/gmavenplus-plugin-3.0.2.jar",
+    )):
+        pytest.skip("Requires cached GMavenPlus 3.0.2 and Groovy 4.0.22")
+    root = make_test_project(tmp_path, reserve_local_port())
+    pom = root / "pom.xml"
+    pom.write_text(pom.read_text().replace("</dependencies>", """<dependency>
+      <groupId>org.apache.groovy</groupId><artifactId>groovy</artifactId>
+      <version>4.0.22</version><scope>test</scope></dependency></dependencies>""")
+      .replace("</plugins>", """<plugin><groupId>org.codehaus.gmavenplus</groupId>
+      <artifactId>gmavenplus-plugin</artifactId><version>3.0.2</version><executions>
+      <execution><goals><goal>compileTests</goal><goal>removeTestStubs</goal></goals></execution>
+      </executions></plugin></plugins>"""))
+    other = root / "src/test/groovy/example/Answer.groovy"
+    other.parent.mkdir(parents=True)
+    other.write_text("package example\nclass Answer { static int get(){ ReadyTest.base() + 2 } }")
+    (root / "src/test/java/example/ReadyTest.java").write_text("""package example;
+public class ReadyTest {
+ public static int base(){return 40;}
+ @org.junit.Test public void ready() throws Exception {
+   Object value = Class.forName("example.Answer").getMethod("get").invoke(null);
+   org.junit.Assert.assertEquals(42, value);
+ }
+}""")
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                async def call(tool="java_run_tests"):
+                    args = dict(scope="test") if tool == "java_compile" else dict(tests=["example.ReadyTest"])
+                    return await call_workflow(session, tool, dict(project_path=str(root), **args))
+                first = await call("java_compile")
+                assert first["ok"] and first["environment"]["backend"] == "jdt", first
+                result = await call()
+                assert result.get("passed") and "post_test" not in result["timing_ms"], result
+                other.write_text(other.read_text().replace("+ 2", "+ 3"))
+                changed = await call()
+                assert changed.get("failed") == 1 and changed["compiled"] == 0, changed
+                assert "removeTestStubs" in (tmp_path / "mcp.log").read_text()
+
+    anyio.run(scenario)
+
+
 def test_java_body_keeps_prepared_compiler_but_inlined_constant_refreshes_it(tmp_path):
     env = environment(tmp_path)
     _require_kotlin()
@@ -161,7 +242,8 @@ def test_java_body_keeps_prepared_compiler_but_inlined_constant_refreshes_it(tmp
 def test_java_test_can_reference_previous_compiler_after_main_and_reopen(tmp_path, source_dir):
     env = environment(tmp_path)
     _require_kotlin()
-    project = make_test_project(tmp_path, reserve_local_port())
+    port = reserve_local_port()
+    project = make_test_project(tmp_path, port)
     pom = project / "pom.xml"
     pom.write_text(pom.read_text().replace("</dependencies>", """<dependency>
       <groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-stdlib</artifactId><version>2.2.20</version>
@@ -173,6 +255,9 @@ def test_java_test_can_reference_previous_compiler_after_main_and_reopen(tmp_pat
       </configuration></execution></executions></plugin>""".replace("src/test/kotlin", source_dir)))
     other = project / source_dir / "example/Value.kt"
     caller = project / "src/test/java/example/ReadyTest.java"
+    main = project / "src/main/java/example/Values.java"
+    main.write_text("package example; public class Values { public static final int N=42; "
+                    "public static int inc(){return 1;} }")
 
     async def scenario():
         for reopen in (False, True):
@@ -182,28 +267,55 @@ def test_java_test_can_reference_previous_compiler_after_main_and_reopen(tmp_pat
                         return await call_workflow(mcp, "java_run_tests", {
                             "project_path": str(project), "tests": ["example.ReadyTest"]})
                     if not reopen:
-                        main = await call_workflow(mcp, "java_compile", {"project_path": str(project)})
-                        assert main["ok"] and main["environment"]["backend"] == "jdt", main
+                        compiled = await call_workflow(mcp, "java_compile", {"project_path": str(project)})
+                        assert compiled["ok"] and compiled["environment"]["backend"] == "jdt", compiled
                         empty = await run()
                         assert empty.get("passed") and "post_test" not in empty.get("timing_ms", {}), empty
                         caller.write_text(caller.read_text().replace("40+2", "41+1"))
                         warm = await run()
                         assert warm.get("passed") and "post_test" not in warm.get("timing_ms", {}), warm
                         other.parent.mkdir(parents=True)
-                        other.write_text("package example\nobject Value { @JvmStatic fun get() = 42 }")
+                        other.write_text("package example\nobject Value { @JvmStatic fun get() = Values.N }")
                         caller.write_text(caller.read_text().replace("41+1", "Value.get()"))
+                    if reopen and source_dir == "kt-tests":
+                        try:
+                            ready = await call_workflow(mcp, "java_start_app", dict(
+                                project_path=str(project), main_class="example.App", ready_port=port,
+                                launch_options={"jdwp_port": reserve_local_port()}))
+                            assert ready.get("startup_state") == "ready", ready
+                        finally:
+                            await call_workflow(mcp, "java_stop_app", {})
                     result = await run()
-                    assert result.get("passed") and result["environment"]["backend"] == "maven_native", result
+                    assert result.get("passed") and result["environment"]["backend"] == "jdt", result
+                    def stages():
+                        return (tmp_path / "mcp.log").read_text().count("maven.pre_test.completed")
+                    assert stages() == 1
                     if reopen:
                         assert result["compiled"] == 0
+                        caller.write_text(caller.read_text().replace("Value.get()", "Value.get() + 0"))
+                        main.write_text(main.read_text().replace("return 1", "return 2"))
+                        assert (await run()).get("passed") and stages() == 1
+                        main.write_text(main.read_text().replace("N=42", "N=43"))
+                        updated = await call_workflow(mcp, "java_compile", {"project_path": str(project)})
+                        assert updated["ok"] and stages() == 1, updated
+                        wrong = await run()
+                        assert wrong.get("failed") == 1 and stages() == 2, wrong
+                        other.write_text(other.read_text().replace("Values.N", "42"))
+                        assert (await run()).get("passed") and stages() == 3
                         other.write_text(other.read_text().replace("42", "43"))
                         changed = await run()
                         assert changed.get("failed") == 1, changed
                         other.unlink()
                         removed = await run()
                         assert not removed["ok"] and "Value" in str(removed), removed
+                        if source_dir == "kt-tests":
+                            other.write_text("package example\nobject Value { invalid syntax }")
+                            broken = await run()
+                            assert broken.get("error_code") == "MAVEN_TEST_PRE_FAILED", broken
+                            assert "runner" not in broken["timing_ms"]
                         other.write_text("package example\nobject Value { @JvmStatic fun get() = 42 }")
-                        assert (await run()).get("passed")
+                        recovered = await run()
+                        assert recovered.get("passed") and recovered["environment"]["backend"] == "jdt", recovered
     anyio.run(scenario)
 
 

@@ -54,6 +54,12 @@ def test_main_descriptor_uses_post_processing_for_launch_and_test(tmp_path, test
 @pytest.mark.parametrize(("kinds", "detached"), [
     (["intermediate", "intermediate", "test-tree"], True),
     (["test-compiler", "descriptors"], True),
+    (["test-compiler", "cleanup"], True),
+    (["test-compiler", "cleanup", "check"], True),
+    (["check"], True),
+    (["intermediate", "cleanup"], False),
+    (["test-compiler", "native", "cleanup"], False),
+    (["before-test-compiler", "check"], False),
     (["test-tree", "intermediate"], False),
     (["intermediate"], False),
     (["test-tree", "native"], False),
@@ -64,6 +70,26 @@ def test_detach_only_chains_with_a_runner_visible_result(tmp_path, kinds, detach
     attach(tmp_path, [upstream, target], tests=True)
     assert ("maven_post" in target) == detached
     assert ("native_compile" in target) != detached
+
+
+def test_mixed_goals_keep_maven_order_without_changing_the_fallback_plan(tmp_path):
+    from jolink_runtime.launch.maven_native_session import maven_modules
+
+    upstream, target = modules(tmp_path, "types")
+    goals = ["kotlin", "groovy", "cleanup", "check"]
+    target.update(test_compiler={"source_level": 11}, post_test_executions=goals,
+                  post_test_kinds=["before-language-compiler", "test-compiler", "cleanup", "check"])
+    model = dict(modules=[upstream, target], options=dict(
+        target=tmp_path / "app", build_root=tmp_path, maven_argv=("mvn",), settings=None,
+        local_repository=tmp_path / "repository", offline=True, profiles=[], tests=True))
+    _, staged = maven_modules(model)
+    assert staged["pre_test_executions"] == ["kotlin"]
+    assert staged["post_test_executions"] == goals[1:]
+    assert staged["test_compiler"]["precompile"]
+    _, fallback = maven_modules(dict(model, verifiedBackend="maven_native"))
+    assert fallback["post_test_executions"] == goals
+    assert "precompile" not in fallback["test_compiler"]
+    assert "native_compile" in fallback and "maven_post" not in fallback
 
 
 @pytest.mark.parametrize("reason", ["native_main_compile", "native_test_compile", "unknown", "missing"])
