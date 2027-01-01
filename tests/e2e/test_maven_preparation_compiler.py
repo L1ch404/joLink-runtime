@@ -10,6 +10,46 @@ from test_mcp_runtime_preparation import make_test_project
 
 
 @pytest.mark.mcp_java_e2e
+@pytest.mark.parametrize("producer", ["ant", "dependency"])
+def test_only_early_property_producers_supply_test_arguments(tmp_path, producer):
+    env = environment(tmp_path)
+    project = make_test_project(tmp_path, reserve_local_port())
+    pom = project / "pom.xml"
+    export = str(producer == "ant").lower()
+    producers = f"""<plugin><artifactId>maven-antrun-plugin</artifactId><version>3.1.0</version>
+      <executions><execution><id>inputs</id><phase>validate</phase><goals><goal>run</goal></goals>
+      <configuration><exportAntProperties>{export}</exportAntProperties>
+      <target><property name="flag" value="present"/></target></configuration></execution>
+      <execution><id>unrelated</id><phase>initialize</phase><goals><goal>run</goal></goals>
+      <configuration><target><fail message="not a property producer"/></target></configuration>
+      </execution></executions></plugin>"""
+    if producer == "dependency":
+        producers += """<plugin><artifactId>maven-dependency-plugin</artifactId><version>3.6.1</version>
+          <executions><execution><phase>initialize</phase><goals><goal>properties</goal></goals>
+          </execution></executions></plugin>"""
+    pom.write_text(pom.read_text().replace("</plugins>", producers + """
+      <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version>
+      <configuration><argLine>-Djar="${junit:junit:jar}" -Dflag=${flag}</argLine></configuration>
+      </plugin></plugins>"""))
+    test = project / "src/test/java/example/ReadyTest.java"
+    test.write_text("""package example; public class ReadyTest {
+      @org.junit.Test public void actual() {
+        org.junit.Assert.assertTrue(new java.io.File(System.getProperty("jar")).isFile());
+        org.junit.Assert.assertEquals(EXPORT, "present".equals(System.getProperty("flag")));
+      }
+    }""".replace("EXPORT", export))
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                r = await call_workflow(session, "java_run_tests",
+                                        dict(project_path=str(project), tests=["example.ReadyTest"]))
+                assert r.get("passed") and r["environment"]["backend"] == "jdt", r
+
+    anyio.run(scenario)
+
+
+@pytest.mark.mcp_java_e2e
 def test_filtered_generator_then_normal_compilation(tmp_path):
     env = environment(tmp_path)
     port = reserve_local_port()

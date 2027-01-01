@@ -39,8 +39,11 @@ final class PreparationMapping {
 
     boolean earlyInput(MavenSession session, MojoExecution execution) throws Exception {
         String phase = execution.getLifecyclePhase();
-        return ("validate".equals(phase) || "initialize".equals(phase))
-                && "execute".equals(action(defaults, execution, new PluginParameterExpressionEvaluator(session, execution), false));
+        if (!"validate".equals(phase) && !"initialize".equals(phase)) return false;
+        // The lifecycle plan isn't configured yet. Read the effective execution
+        // only for matching parameter filters; Maven still binds the real Mojo.
+        return "execute".equals(action(defaults, execution, new PluginParameterExpressionEvaluator(session, execution),
+                false, session.getCurrentProject()));
     }
 
     String skipReason(MavenSession session, MavenProject project, MojoExecution execution) throws Exception {
@@ -88,6 +91,11 @@ final class PreparationMapping {
 
     private static String action(Xpp3Dom metadata, MojoExecution execution,
             PluginParameterExpressionEvaluator evaluator, boolean localPlugin) throws Exception {
+        return action(metadata, execution, evaluator, localPlugin, null);
+    }
+
+    private static String action(Xpp3Dom metadata, MojoExecution execution,
+            PluginParameterExpressionEvaluator evaluator, boolean localPlugin, MavenProject earlyProject) throws Exception {
         Xpp3Dom entries = child(metadata, "pluginExecutions");
         if (entries == null) return null;
         for (Xpp3Dom entry : entries.getChildren("pluginExecution")) {
@@ -106,8 +114,12 @@ final class PreparationMapping {
                     .anyMatch(goal -> execution.getGoal().equals(goal.getValue()))) continue;
             Xpp3Dom parameters = child(filter, "parameters");
             boolean matches = true;
+            Xpp3Dom config = execution.getConfiguration();
+            if (parameters != null && earlyProject != null)
+                config = earlyProject.getGoalConfiguration(execution.getGroupId(), execution.getArtifactId(),
+                        execution.getExecutionId(), execution.getGoal());
             if (parameters != null) for (Xpp3Dom parameter : parameters.getChildren()) {
-                Xpp3Dom actual = child(execution.getConfiguration(), parameter.getName());
+                Xpp3Dom actual = child(config, parameter.getName());
                 Object resolved = MojoParameters.value(actual, evaluator);
                 if (!Objects.equals(parameter.getValue(), resolved == null ? null : resolved.toString())) matches = false;
             }
