@@ -22,7 +22,7 @@ final class DeclaredOutputs {
         inputs.read(jar.getInputs().getFiles());
         // A standard SourceSet JAR can use the same exploded classes/resources
         // mapping as a normal project dependency. Keep custom packaging native.
-        if (plainArchive(jar, model, inputs)) {
+        if (model.containsKey("classesDirectories") && plainArchive(jar, model, inputs)) {
             model.put("plainArchive", true);
             if (jar.getManifest().getAttributes().containsKey("Automatic-Module-Name"))
                 model.put("automaticModule", true);

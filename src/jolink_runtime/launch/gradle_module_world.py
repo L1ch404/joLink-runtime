@@ -118,6 +118,8 @@ def _native_reason(model, scopes, candidates):
             previous.append(task)
         if source.get("classesDirectories") and task["destinationDirectory"] not in source["classesDirectories"]:
             return "CUSTOM_DESTINATION"
+        if source.get("additionalArchives"):
+            return "ADDITIONAL_OUTPUT"
         if source.get("archive"):
             if not source.get("plainArchive"):
                 return "ADDITIONAL_OUTPUT"
@@ -296,9 +298,16 @@ def _projects(modules, native):
                        "main": source, "compileJava": source["compileTask"]}
 
 
+def _archives(sources):
+    for source in sources:
+        if source.get("archive"):
+            yield source
+        yield from source.get("additionalArchives", ())
+
+
 def _native_tasks(sources, build):
     tasks = [task for s in sources for task in (s["classesTask"], *s.get("extraOutputTasks", ()))]
-    tasks.extend(s["archiveTask"] for s in sources if "archiveTask" in s)
+    tasks.extend(s["archiveTask"] for s in _archives(sources))
     return list(dict.fromkeys(build + task for task in tasks))
 
 
@@ -392,7 +401,7 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
                                                           *source.get("extraOutputDirs", ())) if p in upstream)
                     continue
                 source, task = owners[key]
-                if native and (artifact.get("sourceSet", "main") != "main" or source.get("archive") == raw):
+                if native and (artifact["kind"] == "archive" or artifact.get("sourceSet", "main") != "main" or source.get("archive") == raw):
                     # Preserve the actual resolved variant (including archive-only
                     # resources); the native session maps it to the consumer's copy.
                     paths.append(raw)
@@ -513,7 +522,7 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
         else:
             variants = list(item.get("selectedVariants", {}).values())
             scopes = [main, *variants] + ([item["test"]] if test else [])
-            archives = [s["archive"] for s in scopes if "archive" in s]
+            archives = [s["archive"] for s in _archives(scopes)]
             outputs = list(dict.fromkeys(p for s in scopes for p in
                            (*s["classesDirectories"], *s.get("preparedResourceDirectories", ()),
                             *s.get("extraOutputDirs", ())) if p))
@@ -527,14 +536,16 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
             ))
             build = item.get("buildPath", "")
             production_sets = [(s, t) for name, s, t in source_sets(item) if (item["projectDirectory"], name) in production]
+            main_scopes = [s for s, _ in production_sets]
+            main_inputs = [part for pair in production_sets for part in pair]
+            main_inputs.extend(a.get("archiveInputs", {}) for a in _archives(main_scopes))
             modules[-1]["native_compile"] = {
                 "build_root": model["rootDirectory"],
                 "compiler_arguments": {t["taskPath"]: t.get("compilerArgsIdentity")
                     for _, _, t in source_sets(item) if t.get("taskPath")},
                 "tasks": _native_tasks(scopes, build),
-                "main_tasks": _native_tasks([s for s, _ in production_sets], build),
-                "main_deferred": [t for s, task in production_sets for part in (s, task, s.get("archiveInputs", {}))
-                                  for t in part.get("deferredInputTasks", ())],
+                "main_tasks": _native_tasks(main_scopes, build),
+                "main_deferred": [t for part in main_inputs for t in part.get("deferredInputTasks", ())],
                 "outputs": [*outputs, *archives],
                 "archives": archives,
                 "resource_inputs": resource_inputs,
@@ -547,7 +558,7 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
             for field in ("extraInputFiles", "extraInputTrees", "extraGeneratedPaths", "extraUnownedDirs", "deferredInputTasks"):
                 values = [v for part in (*scopes, compile, test or {},
                                          *(s.get("compileTask", {}) for s in variants),
-                                         *(s.get("archiveInputs", {}) for s in scopes)) for v in part.get(field, ())]
+                                         *(s.get("archiveInputs", {}) for s in _archives(scopes))) for v in part.get(field, ())]
                 if values:
                     modules[-1]["native_compile"][field] = (_trees(values) if field == "extraInputTrees"
                         else values if field == "deferredInputTasks" else sorted(set(values)))

@@ -25,6 +25,7 @@ final class GradleModuleGraph {
     JavaExec launch;
     final CompilationStages stages = new CompilationStages();
     final Map<SourceSet, Jar> selectedJars = new LinkedHashMap<>();
+    final Map<Project, Set<Jar>> additionalJars = new LinkedHashMap<>();
     final Set<String> includedRoots = new LinkedHashSet<>();
 
     GradleModuleGraph(Project target, SourceSet entry, TestSelection tests, String mainClass) throws IOException {
@@ -62,6 +63,18 @@ final class GradleModuleGraph {
                             if (candidate == main) continue;
                             kind = outputKind(producer, candidate, artifact.getFile());
                             if (kind != null) { owner = candidate; break; }
+                        }
+                        if (kind == null) {
+                            // A consumable configuration can publish a transformed
+                            // archive instead of the SourceSet's standard jar.
+                            for (Task task : configuration.getBuildDependencies().getDependencies(null)) {
+                                if (task.getProject() == producer && task instanceof Jar
+                                        && JavaTaskCompatibility.archive((Jar) task).getCanonicalPath().equals(path)) {
+                                    additionalJars.computeIfAbsent(producer, key -> new LinkedHashSet<>()).add((Jar) task);
+                                    kind = "archive";
+                                    break;
+                                }
+                            }
                         }
                         if (kind == null) throw new GradleException("GRADLE_PROJECT_ARTIFACT_UNSUPPORTED: " + artifact.getId().getDisplayName());
                         remember(producer, owner, artifact.getFile(), kind);

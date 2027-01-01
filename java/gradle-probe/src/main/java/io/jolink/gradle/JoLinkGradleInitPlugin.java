@@ -44,7 +44,7 @@ import org.gradle.api.artifacts.result.ResolvedComponentResult;
 /** Private init-plugin spike that exports facts from evaluated Gradle tasks. */
 public final class JoLinkGradleInitPlugin implements Plugin<Gradle> {
     private static final String SCHEMA = "jolink.gradle-build-world-probe.v1";
-    private static final String VERSION = "0.1.0-modules40";
+    private static final String VERSION = "0.1.0-modules41";
     private Map<String, String> invocationProperties;
     private final JavaCompileActions compileActions = new JavaCompileActions();
     private String requestId;
@@ -338,6 +338,15 @@ public final class JoLinkGradleInitPlugin implements Plugin<Gradle> {
                 facts.put("buildPath", CompositeProjects.buildPath(module));
                 facts.put("main", module.equals(project) ? result.get("main") : sourceSet(module, primary));
                 DeclaredOutputs.describeArchive(graph.selectedJars.get(primary), (Map<String,Object>)facts.get("main"));
+                if (graph.additionalJars.containsKey(module)) {
+                    List<Map<String, Object>> jars = new ArrayList<>();
+                    for (org.gradle.api.tasks.bundling.Jar jar : graph.additionalJars.get(module)) {
+                        Map<String, Object> archive = new LinkedHashMap<>();
+                        DeclaredOutputs.describeArchive(jar, archive);
+                        jars.add(archive);
+                    }
+                    ((Map<String, Object>) facts.get("main")).put("additionalArchives", jars);
+                }
                 facts.put("compileJava", module.equals(project) ? result.get("compileJava")
                         : compileTask((JavaCompile) module.getTasks().getByName(primary.getCompileJavaTaskName()), graph));
                 if (module.equals(project) && exportScope.equals("test")) {
