@@ -99,10 +99,6 @@ def test_launch_and_test_preserve_unchanged_resource_outputs(tmp_path, multi, fi
                         else:
                             await finished(session, root)
                         after = outputs()
-                        if overlap and after != before:
-                            assert after.keys() == before.keys()
-                            assert all(after[p][0] == before[p][0] for p in before), "Content must still be correct"
-                            return "Ordered resource goals still rewrite identical final output"
                         assert after == before, "A cold second consumer changed identical resource files"
                         for _ in range(3):
                             warm = await finished(session, root)
@@ -138,9 +134,61 @@ def test_launch_and_test_preserve_unchanged_resource_outputs(tmp_path, multi, fi
                         assert not list(resource_cache.glob("resources-*")), "Preparation scratch directories must be removed"
                     finally:
                         await call("app", action="stop")
-    known_issue = anyio.run(scenario)
-    if known_issue:
-        pytest.xfail(known_issue)
+    anyio.run(scenario)
+
+
+@pytest.mark.mcp_java_e2e
+def test_ordered_copy_reads_the_previous_resource_goal_before_overwrite(tmp_path):
+    import shutil
+    import subprocess
+    from java_support import call_workflow
+    from test_java_compile import environment
+
+    env = environment(tmp_path)
+    root, _, pom, app, port = project_fixture(tmp_path, "maven", False)
+    extra = root / "last"
+    extra.mkdir()
+    (extra / "value.txt").write_text("Z")
+    pom.write_text(pom.read_text().replace("<plugins>", """<plugins>
+<plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version><executions>
+<execution><id>read-first</id><phase>process-resources</phase><goals><goal>copy-resources</goal></goals>
+<configuration><outputDirectory>${project.build.outputDirectory}/read</outputDirectory><resources>
+<resource><directory>${project.build.outputDirectory}</directory><includes><include>value.txt</include></includes>
+</resource></resources></configuration></execution>
+<execution><id>write-last</id><phase>process-resources</phase><goals><goal>copy-resources</goal></goals>
+<configuration><outputDirectory>${project.build.outputDirectory}</outputDirectory><overwrite>true</overwrite>
+<resources><resource><directory>last</directory></resource></resources></configuration></execution>
+</executions></plugin>"""))
+    app.write_text(app.read_text().replace("return Character.toString((char)s.read());",
+                   'try (java.io.InputStream r=App.class.getResourceAsStream("/read/value.txt")) {'
+                   'return ""+(char)r.read()+(char)s.read();}'))
+    test = root / "src/test/java/example/ReadyTest.java"
+    test.write_text(test.read_text().replace('System.getProperty("expected")', '"AZ"'))
+    native = tmp_path / "native"
+    shutil.copytree(root, native)
+    subprocess.run([shutil.which("mvn"), "-ntp", "-B", "test"], env=env, cwd=native, check=True)
+
+    async def scenario():
+        with temporary_stderr() as log:
+            async with open_mcp_session(log, environment=env) as session:
+                async def call(name, **args):
+                    result = await call_workflow(session, name, dict(project_path=str(root), **args))
+                    assert result["ok"], result
+                    return result
+                await call("java_compile")
+                assert (await call("java_run_tests", tests=["example.ReadyTest"]))["passed"]
+                try:
+                    await call("java_start_app", main_class="example.App", ready_port=port,
+                               launch_options={"jdwp_port": reserve_local_port()})
+                    assert response(port) == "AZ"
+                    (root / "resourcesA/value.txt").write_text("B")
+                    await call("java_apply_changes")
+                    assert response(port) == "BZ"
+                    await call("java_restart_app")
+                    assert response(port) == "BZ"
+                finally:
+                    await call("java_stop_app")
+    anyio.run(scenario)
 
 
 @pytest.mark.mcp_java_e2e

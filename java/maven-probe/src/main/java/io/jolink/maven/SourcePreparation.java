@@ -74,6 +74,7 @@ final class SourcePreparation {
             List<MojoExecution> lifecycle = plans.calculateExecutionPlan(session, project, tasks, false).getMojoExecutions();
             boolean finalCompile = hasMainCompile(lifecycle);
             for (MojoExecution execution : lifecycle) {
+                if (!ResourcePreparation.handles(execution)) resources.publishPending();
                 String phase = execution.getLifecyclePhase();
                 if ((NativeCompilation.compilerGoal(execution, "compile")
                         && compilers.main.processorPasses.contains(execution.getExecutionId()))

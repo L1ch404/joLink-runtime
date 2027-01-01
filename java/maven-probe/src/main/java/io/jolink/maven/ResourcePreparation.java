@@ -30,6 +30,7 @@ final class ResourcePreparation implements AutoCloseable {
     private final Map<Path, Map<Path, FileTime>> observed = new LinkedHashMap<>();
     private final List<Resource> resourceSets = new ArrayList<>();
     private final List<Path> compilerScratch = new ArrayList<>();
+    private Output pending;
     private String consumer = "";
     void addSelection(Resource selection) { resourceSets.add(selection); }
 
@@ -76,16 +77,39 @@ final class ResourcePreparation implements AutoCloseable {
             if (destination.startsWith(path)) { owner=path; break; }
         }
         Output prepared = output(owner, project);
+        if (pending != null && (pending != prepared || !observeInputs || readsOutput(original, evaluator, owner)))
+            publishPending();
         output.setValue(prepared.staging.resolve(owner.relativize(destination)).toString());
         try {
             execution.setConfiguration(configured);
             plugins.executeMojo(session, execution);
             if (observeInputs) collectInputs(original, evaluator, execution);
-            // A later preparation goal may read the normal Maven output path.
-            prepared.publish(Publisher.RESOURCES);
+            // Consecutive resource goals share staging. Publish the final
+            // bytes once, before the next goal that can read Maven's output.
+            pending = prepared;
+            if (!observeInputs) publishPending();
         } finally {
             execution.setConfiguration(original);
         }
+    }
+
+    void publishPending() throws Exception {
+        if (pending == null) return;
+        pending.publish(Publisher.RESOURCES);
+        pending = null;
+    }
+
+    private static boolean readsOutput(Xpp3Dom config, PluginParameterExpressionEvaluator evaluator,
+                                       Path output) throws Exception {
+        Xpp3Dom resources = config.getChild("resources");
+        if (resources == null || resources.getChildCount() == 0) return true;
+        for (Xpp3Dom resource : resources.getChildren()) {
+            Path path = compilerPath(resource.getChild("directory"), evaluator);
+            if (path == null || path.startsWith(output) || output.startsWith(path)
+                    || Boolean.parseBoolean(String.valueOf(value(resource.getChild("filtering"), evaluator))))
+                return true;
+        }
+        return false;
     }
 
     private static Path compilerPath(Xpp3Dom child, PluginParameterExpressionEvaluator evaluator) throws Exception {
@@ -182,6 +206,7 @@ final class ResourcePreparation implements AutoCloseable {
     }
 
     void finish(MavenProject project, Set<String> inputs, Set<String> namedOutputs) throws Exception {
+        publishPending();
         for (Path root : observed.keySet()) {
             Map<Path, FileTime> before = observed.get(root);
             for (Map.Entry<Path, FileTime> entry : resourceTimes(root).entrySet()) {
