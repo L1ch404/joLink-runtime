@@ -164,7 +164,7 @@ public class ReadyTest {
                             assert http() == prior
                             updated = await call_workflow(session, "app",
                                 dict(action="restart", hotswap=False, timeout=30))
-                            assert updated.get("ok"), updated
+                            assert updated.get("ok") and updated["compiled"] == 0, updated
                             assert http() == value
                     finally:
                         await fixture_call(session, "app", {"action":"stop"})

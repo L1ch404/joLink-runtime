@@ -286,7 +286,8 @@ def initialize_compile_session(compiler, *, reuse_workspace, reuse_source_mirror
 def compile_project_changes(project, sources):
     """Both app and test requests can advance the test workspace's main outputs."""
     result = project.compiler.compile(sources)
-    for observer in (getattr(project, "merged_test_module", None), getattr(project, "test_post", None)):
+    for observer in (getattr(project, "merged_test_module", None), getattr(project, "test_post", None),
+                     getattr(project.compiler, "application_post", None)):
         if observer:
             observer.observe(result)
     return result

@@ -60,7 +60,7 @@ def shared_configuration(plan):
     config = plan.compilation_configuration
     options = config.get("options", {})
     modules = options.get("modules", {})
-    if not modules or any(m.get("maven_post") for m in plan.modules):
+    if not modules:
         return None
     # A custom Gradle entry can be the primary project at launch but an
     # auxiliary project in the test graph. Its output must not take over the
@@ -114,7 +114,19 @@ class MainOutputs:
 
     @property
     def output_directory(self):
-        return Path(self.directory.name) / self.producer.target_name
+        return self.root / self.producer.target_name
+
+    @property
+    def root(self):
+        return Path(self.directory.name)
+
+    @property
+    def private_project(self):
+        return self.producer.private_project
+
+    @property
+    def projects(self):
+        return [p for p in self.producer.projects if p["name"] in self.names]
 
     def refresh_plan(self, plan, candidate, worker_java, build_home):
         identity = compile_session_identity(plan.compilation_configuration, candidate=candidate,
@@ -137,8 +149,7 @@ class MainOutputs:
         return {name: info for name, info in self.producer.module_metadata.items() if name in self.names}
 
     def module_runtime_scopes(self):
-        main = (p for p in self.producer.projects if p["name"] in self.names)
-        return self._runtime.module_scopes(main, self._outputs)
+        return self._runtime.module_scopes(self.projects, self._outputs)
 
     def capture_runtime_module_packages(self):
         # The live JVM sees the publication, not the compiler's mutable bins.
@@ -206,4 +217,9 @@ class MainOutputs:
 
     def close(self):
         # The Fast Test manager owns the compiler and can reuse this view.
+        post = getattr(self.producer, "application_post", None)
+        if post and post.compiler is self:
+            # While stopped we no longer observe source-only (Javadoc) edits.
+            post.invalidate()
+            self.producer.application_post = None
         return True

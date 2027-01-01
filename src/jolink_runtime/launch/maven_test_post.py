@@ -11,6 +11,7 @@ import shutil
 from tempfile import TemporaryDirectory
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 
 from .build_log import redacted_build_log_tail
 from .configuration_inputs import environment_input_stamps, preparation_stamps
@@ -57,9 +58,18 @@ class MavenTestPost:
         if post:
             post.build_jdk = prepared.build_jdk
             post.module_root = plan.module_root
+            if hasattr(compiler, "producer"):
+                # Javadoc-only edits can change descriptors without producing a
+                # class delta. Invalidate here, but only publish on app updates.
+                compiler.producer.application_post = post
         return post
 
     def update_application(self, result, run):
+        # An earlier Fast Test may have compiled the delta. Only the publication
+        # delivered to this JVM is authoritative for its metadata generators.
+        if result.runtime_changed_classes or result.runtime_deleted_classes:
+            result = replace(result, changed_classes=result.runtime_changed_classes,
+                             deleted_classes=result.runtime_deleted_classes)
         self.observe(result)
         return result.compile_ok and self.ensure_outputs(self.build_jdk, self.module_root, run) is not None
 
@@ -154,7 +164,8 @@ class MavenTestPost:
 
     def _signature(self, relative):
         if relative.endswith(".class"):
-            _, path = self.compiler.class_file(relative)
+            # A shared compiler reports deltas before it publishes to the JVM.
+            _, path = getattr(self.compiler, "producer", self.compiler).class_file(relative)
             return _shape(path, "descriptors" in self.kinds or bool(self.descriptors))
         # Both metadata generators consume Javadoc even when bytecode is identical.
         path = self.compiler.private_project / relative
@@ -173,8 +184,9 @@ class MavenTestPost:
                 continue
             name = project["name"]
             private = self.compiler.private_project / name
-            for path in (private / "bin").rglob("*.class"):
-                yield name + "/" + path.relative_to(private / "bin").as_posix()
+            classes = self.compiler.class_file(name + "/")[1]
+            for path in classes.rglob("*.class"):
+                yield name + "/" + path.relative_to(classes).as_posix()
             if name in self.doc_encodings:
                 for path in (private / "src").rglob("*.java"):
                     yield path.relative_to(self.compiler.private_project).as_posix()
@@ -291,7 +303,7 @@ class MavenTestPost:
             build = directory / name
             original = Path(module["build_directory"])
             tests = Path(module["test_output_directory"])
-            classes = self.compiler.private_project / name / "bin"
+            classes = self.compiler.class_file(name + "/")[1]
             test_classes = self.compiler.private_project / (name + "_test") / "bin"
             if name in self.tasks:
                 # Recreate the input view from compiler output + prepared resources.
