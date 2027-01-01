@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import compile_observation as observation
+from .lombok_agent import POLICY, WORKER_OPEN, managed_agent, managed_agent_ready
 from ..core.diagnostic_logging import log_diagnostic
 
 logger = logging.getLogger(__name__)
@@ -188,8 +189,21 @@ def main_identity(identity):
             and k not in ("modules", "classpath_entries")}
     main["modules"] = {name: {k: v for k, v in m.items() if not k.startswith("test_")}
                        for name, m in modules.items() if not m.get("test_only")}
-    return {**{k: v for k, v in identity.items() if k not in ("options", "test_binary_inputs")},
-            "options": main}
+    result = {**{k: v for k, v in identity.items() if k not in ("options", "test_binary_inputs")},
+              "options": main}
+    # The bundled agent is a Worker capability. Only its test-only contribution
+    # can change without changing the compiler inputs of a production project.
+    if (identity.get("lombok_policy") == POLICY
+            and not any(m.get("lombok_entries") for m in main["modules"].values())
+            and any(m.get("test_compiler", {}).get("lombok_entries") or
+                    (m.get("test_only") and m.get("lombok_entries")) for m in modules.values())):
+        agents = main["java_agents"]
+        args = main["extra_jvm_arguments"]
+        if agents[-1:] == [managed_agent()] and args[-1:] == [WORKER_OPEN]:
+            main["java_agents"] = agents[:-1]
+            main["extra_jvm_arguments"] = args[:-1]
+            del result["lombok_policy"]
+    return result
 
 
 def same_main(previous, current):
@@ -313,7 +327,9 @@ class JdtWorkspaceStore:
         )
         exact = available and state.get("identity_fingerprint") == identity_fingerprint
         refresh_tests = available and not exact and same_main(state.get("identity") or {}, identity)
-        if main_only and refresh_tests:
+        # A stale optional test agent must not become a prerequisite for main.
+        if (main_only and refresh_tests and
+                (not state["identity"].get("lombok_policy") or identity.get("lombok_policy") or managed_agent_ready())):
             # A launch without a test model isn't a request to remove test
             # projects. Keep them dormant until the real test identity arrives.
             identity = state["identity"]

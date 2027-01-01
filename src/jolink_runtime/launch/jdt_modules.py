@@ -8,6 +8,7 @@ from functools import cached_property
 from pathlib import Path
 
 from .jdt_compile_session import (
+    JdtCompileError,
     PersistentJdtCompileSession,
     discover_target_system_entries,
 )
@@ -139,6 +140,8 @@ class ModuleCompileSession(PersistentJdtCompileSession):
 
     def _layout(self, modules):
         self.before_tests = None
+        self._lombok.test_only = self.split_tests and not any(
+            m.get("lombok_entries") for m in modules if not m.get("test_only"))
         self.modules = modules
         split_tests = self.split_tests
         self._module_destinations = {}
@@ -210,7 +213,23 @@ class ModuleCompileSession(PersistentJdtCompileSession):
         self.tests_built = False
 
     def attach_tests(self, options):
-        """Main inputs match. Add or replace only the test projects in this Worker."""
+        """Main inputs match. Refresh tests, reopening the Worker only for agent changes."""
+        if tuple(options["java_agents"]) != self.java_agents:
+            # Preserve the compiler, its pending deltas and the app's live
+            # publication. Only the JVM needs to restart to load a new agent.
+            with self._operation_lock:
+                self.save_source_index()
+                if not self._client.close():
+                    raise JdtCompileError("JDT_WORKER_EXITED", "The Worker did not finish saving the main project.")
+                self._client = None
+                self._set_worker_agents(options["java_agents"])
+                self.extra_jvm_arguments = tuple(options["extra_jvm_arguments"])
+                self._layout(tuple(options["modules"].values()))
+                self.test_source_roots = tuple(map(Path, options["test_source_roots"]))
+                self.refresh_tests = True
+            self.start(reuse_workspace=True, build_on_reuse=False)
+            self.save_source_index()
+            return
         with self._operation_lock:
             self._layout(tuple(options["modules"].values()))
             self.test_source_roots = tuple(map(Path, options["test_source_roots"]))

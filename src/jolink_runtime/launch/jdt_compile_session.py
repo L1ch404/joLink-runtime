@@ -32,6 +32,7 @@ from . import compile_observation as observation
 from .build_world_identity import build_world_fingerprint
 from .java_source_layout import source_relative_path
 from .lombok_configuration import LombokConfigurationInputs
+from .lombok_agent import WORKER_OPEN
 from .processor_file_inputs import ProcessorFileInputs
 from .process_guard import attach_to_owner_job
 from .process_tree import ProcessTreeHandle, ProcessTreeTerminator
@@ -185,7 +186,7 @@ def lombok_worker_jvm_arguments(
 ) -> tuple[str, ...]:
     if not lombok_enabled or worker_major < 9:
         return ()
-    return ("--add-opens=java.base/java.lang=ALL-UNNAMED",)
+    return (WORKER_OPEN,)
 
 
 @dataclass(frozen=True)
@@ -1248,9 +1249,7 @@ class PersistentJdtCompileSession:
         self.processor_entries = tuple(
             path.expanduser().resolve(strict=True) for path in processor_entries
         )
-        self.java_agents = tuple(java_agents)
-        lombok = tuple(a for a in self.java_agents if a.endswith("=ECJ"))
-        self._lombok = LombokConfigurationInputs(self.root, enabled=bool(lombok), java_agents=lombok)
+        self._set_worker_agents(java_agents)
         self._processor_inputs = ProcessorFileInputs()
         self.module_name = module_name
         self.module_descriptor = module_descriptor
@@ -1306,6 +1305,11 @@ class PersistentJdtCompileSession:
         self._last_close_clean = False
         self._state_lock = threading.RLock()
         self._operation_lock = threading.Lock()
+
+    def _set_worker_agents(self, java_agents):
+        self.java_agents = tuple(java_agents)
+        lombok = tuple(a for a in self.java_agents if a.endswith("=ECJ"))
+        self._lombok = LombokConfigurationInputs(self.root, enabled=bool(lombok), java_agents=lombok)
 
     @property
     def ready(self) -> bool:
@@ -2361,14 +2365,15 @@ class PersistentJdtCompileSession:
 
     def _start_worker(self, *, reuse_workspace: bool = False) -> JdtWorkerClient:
         launch_file = self.root / "worker-launch.json"
-        reused = reuse_workspace and launch_file.is_file()
+        # Test refresh may change the JVM agent, not the Eclipse state.
+        reused = reuse_workspace and not self.refresh_tests and launch_file.is_file()
         command = (
             json.loads(launch_file.read_text(encoding="utf-8"))
             if reused else self._prepare_worker_command()
         )
         command[0] = str(self.worker_java_home / "bin" / ("java.exe" if os.name == "nt" else "java"))
-        if reuse_workspace and self.refresh_tests:
-            command.extend(["--refresh-tests", "true"])
+        if reuse_workspace and not reused:
+            command.extend(["--reuse-configuration", "true"])
         log_diagnostic(
             logger, logging.INFO,
             "jdt.worker.start workspace=%r reuse_requested=%s command_reused=%s "
@@ -2386,7 +2391,7 @@ class PersistentJdtCompileSession:
             else:
                 process_options["start_new_session"] = True
             process = subprocess.Popen(
-                command,
+                command + (["--refresh-tests", "true"] if reuse_workspace and self.refresh_tests else []),
                 cwd=self.candidate.root,
                 env={**os.environ, "JAVA_HOME": str(self.worker_java_home),
                      "PATH": str(self.worker_java_home / "bin") + os.pathsep + os.environ.get("PATH", "")},
@@ -2417,7 +2422,7 @@ class PersistentJdtCompileSession:
             )
         if not reused:
             launch_file.write_text(json.dumps(
-                command + ["--reuse-configuration", "true"]
+                command if reuse_workspace else command + ["--reuse-configuration", "true"]
             ), encoding="utf-8")
         with self._state_lock:
             self._worker_ready_frame = dict(ready)

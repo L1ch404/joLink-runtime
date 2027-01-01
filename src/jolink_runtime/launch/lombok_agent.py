@@ -14,10 +14,15 @@ SHA256 = "85477a4655ebb2c074a9099cfb749be454449fee564d4282610df1b85f7c508b"
 POLICY = f"ecj-agent-v1:{VERSION}:{SHA256}"
 ARTIFACT = f"org/projectlombok/lombok/{VERSION}/lombok-{VERSION}.jar"
 UNAVAILABLE = "LOMBOK_AGENT_UNAVAILABLE"
+WORKER_OPEN = "--add-opens=java.base/java.lang=ALL-UNNAMED"
 
 
 def agent_path():
     return Path.home() / ".cache/jolink-runtime/lombok" / VERSION / SHA256 / "lombok.jar"
+
+
+def managed_agent():
+    return f"{agent_path()}=ECJ"
 
 
 def worker_agents(project, agents):
@@ -25,7 +30,7 @@ def worker_agents(project, agents):
         return agents, None
     versions = list(dict.fromkeys(a["version"] or "unknown" for a in lombok_artifacts(project)))
     details = {"project_versions": versions, "agent_version": VERSION, "policy": POLICY}
-    return [*agents, f"{agent_path()}=ECJ"], details
+    return [*agents, managed_agent()], details
 
 
 def lombok_details(info):
@@ -51,15 +56,18 @@ def _valid(path):
         return False
 
 
+def managed_agent_ready():
+    return _valid(agent_path())
+
+
 def cached_agent_ready(configuration, choice=None):
     info = configuration.get("lombok")
     if not info:
         # A remembered javac fallback also belongs to the agent that failed.
         previous = (choice or {}).get("jdt_failure", {}).get("lombok")
         return not previous or previous.get("policy") == POLICY
-    path = agent_path()
-    return (info.get("policy") == POLICY and f"{path}=ECJ" in configuration["options"]["java_agents"]
-            and _valid(path))
+    return (info.get("policy") == POLICY and managed_agent() in configuration["options"]["java_agents"]
+            and managed_agent_ready())
 
 
 def ensure_agent():

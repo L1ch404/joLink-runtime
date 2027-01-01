@@ -219,6 +219,8 @@ def reuse_compile_session(workspace, compiler, configuration, *, candidate, work
     if workspace.identity != identity:
         if not isinstance(compiler, ModuleCompileSession) or not same_main(workspace.identity, identity):
             return False
+        if configuration.get("lombok") and not workspace.identity.get("lombok_policy"):
+            ensure_agent()
         compiler.attach_tests(identity["options"])
         workspace.update_identity(identity)
     if isinstance(compiler, ModuleCompileSession):

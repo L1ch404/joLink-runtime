@@ -25,6 +25,84 @@ def environment(tmp_path):
 
 
 @pytest.mark.parametrize("system", ["maven", "gradle"])
+@pytest.mark.parametrize("first", ["launch", "compile", "test"])
+def test_lombok_only_in_tests_keeps_main_and_pending_application_delta(tmp_path, system, first):
+    from test_lombok_configuration import _environment, LOMBOK_VERSION
+
+    env, _, jar = _environment(tmp_path)
+    root, _, build, app, port = project_fixture(tmp_path, system, False)
+    args = dict(project_path=str(root))
+    if system == "maven":
+        build.write_text(build.read_text().replace("</dependencies>", f"""
+          <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId>
+          <version>{LOMBOK_VERSION}</version><scope>test</scope></dependency></dependencies>"""))
+    else:
+        build.write_text(build.read_text() + f"""
+dependencies {{
+ testCompileOnly files('{jar.as_posix()}')
+ testAnnotationProcessor files('{jar.as_posix()}')
+}}
+""")
+    test = root / "src/test/java/example/ReadyTest.java"
+    test.write_text("""package example;
+public class ReadyTest {
+ @lombok.Data static class Bean { private String label; }
+ @org.junit.Test public void read() throws Exception {
+   Bean b = new Bean(); b.setLabel(App.value());
+   org.junit.Assert.assertEquals(App.value(), b.getLabel());
+ }
+}""")
+    log = tmp_path / "mcp.log"
+    def value():
+        with urlopen(f"http://127.0.0.1:{port}", timeout=5) as response:
+            return response.read()
+
+    async def scenario():
+        for step in range(3):
+            with log.open("a") as stderr:
+                async with open_mcp_session(stderr, environment=env) as session:
+                    async def call(tool, **values):
+                        r = await call_workflow(session, tool, {**args, **values})
+                        assert r.get("ok") and r["environment"]["backend"] == "jdt", r
+                        return r
+
+                    async def run_tests(expected):
+                        r = await call("java_run_tests", tests=["example.ReadyTest"])
+                        assert r.get("passed") and r["compiled"] == expected, r
+
+                    if step == 0 and first == "compile":
+                        assert (await call("java_compile"))["compiled"] == 1
+                        continue
+                    if step == 0 and first == "test":
+                        await run_tests(2)
+                        continue
+                    if step == 1 and first == "compile":
+                        await run_tests(1)
+                        continue
+                    if (step == 2 and first != "compile") or (step == 1 and first == "launch"):
+                        await run_tests(0)
+                        break
+                    try:
+                        started = await call("java_start_app", main_class="example.App", ready_port=port,
+                                             launch_options={"jdwp_port": reserve_local_port()})
+                        assert value() == b"A"
+                        app.write_text(app.read_text().replace("(char)s.read()", "(char)(s.read()+1)"))
+                        assert (await call("java_compile"))["compiled"] == 1
+                        await run_tests(1 if first == "launch" and not step else 0)
+                        assert value() == b"A"
+                        applied = await call("java_apply_changes")
+                        assert applied["pid"] == started["pid"] and applied["compiled"] == 0 and value() == b"B"
+                        restarted = await call("java_restart_app")
+                        assert restarted["pid"] != started["pid"] and value() == b"B"
+                        await run_tests(0)
+                    finally:
+                        await call_workflow(session, "java_stop_app", args)
+        assert log.read_text().count("main_compiled=1 test_compiled=") == 2
+
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize("system", ["maven", "gradle"])
 def test_compile_reuse_and_runtime_isolation(tmp_path, system):
     env = environment(tmp_path)
     root, _, _, source, port = project_fixture(tmp_path, system, False)

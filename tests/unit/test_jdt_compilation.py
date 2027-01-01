@@ -496,6 +496,41 @@ def test_launch_preserves_attached_tests_but_a_new_test_identity_replaces_them(p
     assert not store.claim(**args, identity=identity(source_level=17), main_only=True).reusable
 
 
+def test_main_ignores_only_managed_test_agent(tmp_path):
+    from jolink_runtime.launch.lombok_agent import POLICY, WORKER_OPEN, managed_agent
+    from jolink_runtime.launch.jdt_workspace_store import same_main
+
+    plain = {"options": dict(split_tests=True, modules={"app": {}},
+                             java_agents=["custom"], extra_jvm_arguments=["-ea"])}
+    test = dict(test_compiler={"lombok_entries": [str(tmp_path / "processor.jar")]})
+    options = dict(plain["options"], modules={"app": test},
+                   java_agents=["custom", managed_agent()], extra_jvm_arguments=["-ea", WORKER_OPEN])
+    attached = dict(options=options, lombok_policy=POLICY)
+    assert same_main(plain, attached) and same_main(attached, plain)
+    assert not same_main(plain, dict(attached, lombok_policy="obsolete"))
+    for change in (dict(java_agents=["other", managed_agent()]),
+                   dict(extra_jvm_arguments=["-Xverify:all", WORKER_OPEN]),
+                   dict(modules={"app": dict(test, lombok_entries=["production.jar"])})):
+        assert not same_main(plain, dict(attached, options=dict(options, **change)))
+
+
+def test_main_reopen_can_drop_missing_test_agent_without_losing_classes(tmp_path, monkeypatch):
+    from jolink_runtime.launch import jdt_workspace_store as storage
+    from jolink_runtime.launch.lombok_agent import POLICY, WORKER_OPEN, managed_agent
+    store = JdtWorkspaceStore(tmp_path / "store")
+    args = dict(project_root=tmp_path, module_root=tmp_path)
+    saved = dict(options=dict(split_tests=True, modules={"app": dict(test_compiler={"lombok_entries": ["lib"]})},
+                              java_agents=[managed_agent()], extra_jvm_arguments=[WORKER_OPEN]), lombok_policy=POLICY)
+    previous = store.claim(identity=saved, **args)
+    (previous.root / "workspace").mkdir(parents=True)
+    previous.mark_initialized()
+    previous.release(clean=True)
+    monkeypatch.setattr(storage, "managed_agent_ready", lambda: False)
+    main = dict(options=dict(split_tests=True, modules={"app": {}}, java_agents=[], extra_jvm_arguments=[]))
+    restored = store.claim(identity=main, main_only=True, **args)
+    assert restored.reusable and restored.refresh_tests and restored.identity == main
+
+
 def test_lookup_only_never_resets_an_incompatible_workspace(plan, tmp_path):
     store = JdtWorkspaceStore(tmp_path / "cache")
     args = dict(project_root=plan.project_root, module_root=plan.module_root)

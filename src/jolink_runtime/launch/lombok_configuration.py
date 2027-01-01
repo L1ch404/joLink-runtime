@@ -16,6 +16,7 @@ class LombokConfigurationInputs:
         self.dirty: set[Path] = set()
         self._mapped: dict[Path, Path] | None = None
         self.generated_roots: dict[Path, Path] = {}
+        self.test_only = False
 
     @staticmethod
     def _stamp(path: str) -> list[int] | None:
@@ -67,6 +68,10 @@ class LombokConfigurationInputs:
                              if any(Path(directory).is_relative_to(original) for directory in changed)}
         self.dirty.update(source for source, private in mapped.items()
                           if any(private.is_relative_to(project) for project in affected_projects))
+        if self.test_only and self.dirty:
+            # First tracking of test config must not dirty unrelated main files.
+            self.dirty = {source for source in self.dirty
+                          if mapped[source].relative_to(self.root / "workspace").parts[0].endswith("_test")}
         self._remember(groups)
         self._mapped = mapped
         return self.dirty
