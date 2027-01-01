@@ -828,6 +828,14 @@ class ProjectLaunchPipeline:
         if prepared.build_system == "maven":
             modules = maven_modules(facts)
             target = next(m for m in modules if Path(m["module_root"]) == plan.module_root)
+            if target.get("javac_processing"):
+                updated = replace(plan, modules=modules, processor_entries=(), processor_names=(),
+                                  processor_options={}, preparation_baseline=None,
+                                  source_roots=tuple(Path(p) for m in modules for p in m["source_roots"]),
+                                  **module_preparation_fields(modules),
+                                  backend_selection=backend_selection(facts, target))
+                return ProjectLaunchPipeline._stabilize(replace(
+                    prepared, backend_model=None, jdt_build_world_plan=updated))
             native = replace(plan, modules=modules, skipped_compiler_checks=(),
                              backend_selection=backend_selection(facts, target))
             original = {Path(v): Path(k) for k, v in facts.get("upstreamPaths", {}).items()}

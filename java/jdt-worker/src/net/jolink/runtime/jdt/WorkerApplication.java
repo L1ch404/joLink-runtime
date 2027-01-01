@@ -194,8 +194,10 @@ public final class WorkerApplication implements IApplication {
         final int characterStart;
         final int characterEnd;
         final String message;
+        final boolean processorError;
 
         ProblemDiagnostic(boolean test, String message) {
+            this.processorError = true;
             this.resource = test ? "test-src/" : "src/";
             this.line = this.characterStart = this.characterEnd = -1;
             this.severity = IMarker.SEVERITY_ERROR;
@@ -216,6 +218,7 @@ public final class WorkerApplication implements IApplication {
         }
 
         ProblemDiagnostic(IMarker marker) throws CoreException {
+            this.processorError = false;
             this.resource = marker.getResource().getProjectRelativePath().toString();
             this.line = marker.getAttribute(IMarker.LINE_NUMBER, -1);
             this.severity = marker.getAttribute(IMarker.SEVERITY, -1);
@@ -247,6 +250,7 @@ public final class WorkerApplication implements IApplication {
 
         String detailJson() {
             return "{\"resource\":" + json(resource)
+                    + (processorError ? ",\"processor_error\":true" : "")
                     + ",\"line\":" + line
                     + ",\"severity\":" + severity
                     + ",\"severity_name\":" + json(severityName(severity))

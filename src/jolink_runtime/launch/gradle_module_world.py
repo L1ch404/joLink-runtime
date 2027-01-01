@@ -595,6 +595,8 @@ def module_world(model: dict, *, planning=False) -> tuple[tuple[dict, ...], dict
         target["preparation_inputs"].extend(p for p in upstream.values() if Path(p).is_file())
     if native:
         target["native_compiler_reasons"] = [reason]
+    elif model.get("javac_processing"):
+        target.update(model["javac_processing"])
     if "runtimeLaunch" in model:
         target["runtime_module_path"] = classpath(model["runtimeLaunch"]["modulePath"], runtime=True)
     if candidates and not native:

@@ -139,6 +139,9 @@ def maven_modules(model):
     retry = model.get("verifiedBackend") == "maven_native"
     graph = model["modules"] if retry else model.get("consumers", model["modules"])
     modules = tuple(m.copy() for m in graph)
+    if not retry and model.get("javac_processing"):
+        selected = str(model["options"]["target"])
+        next(m for m in modules if m["module_root"] == selected).update(model["javac_processing"])
     attach_maven_native(modules, **model["options"], retry_reason=fallback_reason(model) if retry else None)
     return modules
 

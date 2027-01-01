@@ -4,9 +4,15 @@ from pathlib import Path
 
 from .maven_native_session import MavenNativeSession, attach_maven_native
 from .native_upstreams import prepare_binaries, producer_closure
+from .processor_sources import prepare_processors
 
 
 def prepare_upstreams(model, home, snapshot, probe_id, execute):
+    model = _prepare_binaries(model, home, snapshot, probe_id, execute)
+    return prepare_processors(model, execute)
+
+
+def _prepare_binaries(model, home, snapshot, probe_id, execute):
     modules = model["modules"]
     if len(modules) < 2 or model.get("verifiedBackend") == "maven_native":
         return model

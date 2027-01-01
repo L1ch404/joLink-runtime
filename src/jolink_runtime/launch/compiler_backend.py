@@ -16,6 +16,7 @@ from .lombok_agent import POLICY, UNAVAILABLE, lombok_details
 
 logger = logging.getLogger(__name__)
 JDT_FAILED = "JDT_INITIAL_COMPILE_FAILED"
+_COLD_ERRORS = {"JDT_FULL_COMPILE_FAILED", "JDT_TEST_FULL_COMPILE_FAILED", "JDT_STARTUP_COMPILE_FAILED"}
 
 
 @cache
@@ -80,7 +81,7 @@ def fallback_reason(model):
     return UNAVAILABLE if temporary_fallback(model) else JDT_FAILED
 
 
-def verify_backend(model, start, check_cancelled, *, initial_test_error=None):
+def verify_backend(model, start, check_cancelled, *, initial_test_error=None, execute=None):
     """Retry cold JDT diagnostics once. A missing managed agent is retryable, not sticky."""
     if not model or not model.get("modules"):
         if initial_test_error:
@@ -94,12 +95,23 @@ def verify_backend(model, start, check_cancelled, *, initial_test_error=None):
     except RuntimeError as first:
         code = getattr(first, "error_code", "")
         context = getattr(first, "context", {}) or {}
-        cold_failure = code in {"JDT_FULL_COMPILE_FAILED", "JDT_TEST_FULL_COMPILE_FAILED", "JDT_STARTUP_COMPILE_FAILED"}
+        cold_failure = code in _COLD_ERRORS
         if code == "LOMBOK_JDT_INCOMPATIBLE":
             cold_failure = bool(context.get("lombok") or model.get("retryLombokSetup"))
         if code != UNAVAILABLE and (not cold_failure or (model.get("verifiedBackend") and not initial_test_error)):
             raise
         check_cancelled()
+        if execute and code in _COLD_ERRORS and not model.get("javac_processing"):
+            from .processor_sources import prepare_processors
+            prepared = prepare_processors(model, execute, diagnostics=context.get("diagnostics", ()))
+            check_cancelled()
+            if prepared is not model:
+                try:
+                    return start(prepared)
+                except RuntimeError as error:
+                    if getattr(error, "error_code", "") not in _COLD_ERRORS:
+                        raise
+                    check_cancelled()
         logger.info("%s.backend.retry scope=%s reason=%s jdt_error=%s",
                     system, model["exportScope"], UNAVAILABLE if code == UNAVAILABLE else JDT_FAILED, code)
         try:

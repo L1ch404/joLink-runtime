@@ -2513,7 +2513,7 @@ class PersistentJdtCompileSession:
             {
                 key: value
                 for key, value in diagnostic.items()
-                if key in {"resource", "module", "line", "severity_name", "message"}
+                if key in {"resource", "module", "line", "severity_name", "message", "processor_error"}
             }
             for diagnostic in raw_diagnostics
         )

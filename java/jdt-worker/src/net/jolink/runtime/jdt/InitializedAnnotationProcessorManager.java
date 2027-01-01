@@ -25,6 +25,14 @@ public final class InitializedAnnotationProcessorManager extends IdeAnnotationPr
     }
 
     @Override
+    public void reportProcessorException(javax.annotation.processing.Processor processor, Exception exception) {
+        // The Eclipse manager otherwise writes this only to the platform log.
+        _processingEnv.getMessager().printMessage(javax.tools.Diagnostic.Kind.ERROR,
+                processor.getClass().getName() + ": " + exception);
+        super.reportProcessorException(processor, exception);
+    }
+
+    @Override
     public ProcessorInfo discoverNextProcessor() {
         if (initialized == null) {
             initialized = new ArrayDeque<>();

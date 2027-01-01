@@ -192,7 +192,7 @@ class JdtLaunchService:
                        else runtime._project_pipeline.native_launch(prepared, facts))
             return self._prepare(runtime, context, request, current)
 
-        return verify_backend(model, start, context.check_cancelled)
+        return verify_backend(model, start, context.check_cancelled, execute=context.run_operation)
 
     def _prepare(self, runtime, context, request, prepared):
         plan = prepared.jdt_build_world_plan

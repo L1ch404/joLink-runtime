@@ -1114,7 +1114,8 @@ class FastTestManager:
                 probe_configuration=configuration, backend_model=facts,
             )
 
-        return verify_backend(model, start, attempt.require_not_cancelled, initial_test_error=attempt.initial_test_error)
+        return verify_backend(model, start, attempt.require_not_cancelled, initial_test_error=attempt.initial_test_error,
+                              execute=execute)
 
     def _bootstrap_gradle(self, attempt: TestAttempt) -> _FastTestProject:
         attempt.require_not_cancelled()
@@ -1177,7 +1178,8 @@ class FastTestManager:
         model = remember_choice(model, build_jdk.home, choice)
         from .gradle_upstreams import prepare_upstreams
         model = prepare_upstreams(model, build_jdk.home, execute)
-        result = verify_backend(model, start, attempt.require_not_cancelled, initial_test_error=attempt.initial_test_error)
+        result = verify_backend(model, start, attempt.require_not_cancelled, initial_test_error=attempt.initial_test_error,
+                                execute=execute)
         shutil.rmtree(session_root, ignore_errors=True)
         with self._lock:
             self._pending_roots.discard(session_root)
@@ -1496,6 +1498,8 @@ class FastTestManager:
                                               compiler_major=main_jdk.major_version)
         attempt.require_not_cancelled()
         processor_entries, lombok = jdt_processor_paths(main_processing, main_processor_paths, local_outputs=local_outputs)
+        if target.get("javac_processing"):
+            processor_entries = ()
         method_parameters = compiler_parameters(main_scope)
         target_level = snapshot.get("compilerHighestTarget") or int(compiler_model["target_level"])
         if target.get("target_java_home"):
@@ -1582,7 +1586,7 @@ class FastTestManager:
                 all(e.get("useModulePath", True) for e in executions),
             method_parameters=method_parameters,
             processor_entries=processor_entries,
-            **processor_settings(main_processing),
+            **processor_settings({} if target.get("javac_processing") else main_processing),
             lombok_entries=lombok,
             java_agents=(),
             extra_worker_jvm_arguments=(),

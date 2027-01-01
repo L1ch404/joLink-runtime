@@ -5,6 +5,7 @@ from .gradle_backend import source_sets
 from .gradle_module_world import _foreign_inputs, _native_reason, module_world
 from .gradle_native_session import GradleNativeSession
 from .native_upstreams import prepare_binaries, producer_closure
+from .processor_sources import prepare_processors
 
 
 def native_partition(model):
@@ -43,6 +44,10 @@ def native_partition(model):
 
 def prepare_upstreams(model, home, execute):
     """Called on Probe misses only, before either consumer opens a JDT workspace."""
+    return prepare_processors(_prepare_binaries(model, home, execute), execute)
+
+
+def _prepare_binaries(model, home, execute):
     if model.get("verifiedBackend") == "gradle_native" or not model.get("modules"):
         return model
     boundary = native_partition(model)
