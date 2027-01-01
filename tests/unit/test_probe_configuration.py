@@ -223,6 +223,26 @@ def test_conflicting_native_observations_are_not_last_wins(configuration):
         ))
 
 
+def test_nested_profile_modules_are_corroborated_but_unselected_poms_are_not_cached(tmp_path):
+    pom = tmp_path / "pom.xml"
+    pom.write_text("""<project><profiles><profile><modules><module>examples</module>
+        <module>inactive</module></modules></profile></profiles></project>""")
+    for name in ("examples", "inactive", "examples/service"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "pom.xml").write_text("<project/>")
+    (tmp_path / "examples/pom.xml").write_text("<project><modules><module>service</module></modules></project>")
+    leaf = tmp_path / "examples/service/pom.xml"
+    key = str(leaf)
+    initial = ProbeConfiguration.capture(tmp_path, "maven", ())
+    native = {"configurationStamps": {key: hashlib.sha256(leaf.read_bytes()).hexdigest()},
+              "configurationChanges": [key], "configurationModelMismatches": [key]}
+    final = initial.finish((), native=(native,))
+    assert key in final and str(tmp_path / "inactive/pom.xml") not in final
+    leaf.write_text("<project><version>2</version></project>")
+    with pytest.raises(ProbeConfigurationChanged):
+        initial.finish((), native=(native,))
+
+
 def test_native_paths_remain_with_the_model_for_later_cache_checks(configuration):
     root, system, path = configuration
     external = root.parent / "external.config"

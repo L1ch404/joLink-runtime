@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import compile_observation as observation
-from .configuration_inputs import build_configuration_stamps
+from .configuration_inputs import build_configuration_stamps, configuration_file_stamps, maven_configuration_files
 
 
 class ProbeConfigurationChanged(RuntimeError):
@@ -44,7 +44,13 @@ class ProbeConfiguration:
     def capture(cls, project, build_system, inputs):
         project = Path(project).resolve(strict=False)
         inputs = tuple(dict.fromkeys(Path(path).resolve(strict=False) for path in inputs))
-        before = build_configuration_stamps(project, build_system, inputs)
+        # Before Maven has selected profiles, cover their declared modules too.
+        # finish() keeps only the paths Maven actually discovered in the model.
+        if build_system == "maven":
+            inputs = maven_configuration_files(project, inputs, include_profiles=True)
+            before = configuration_file_stamps(inputs)
+        else:
+            before = build_configuration_stamps(project, build_system, inputs)
         # Taken for a Maven Probe, not on the warm path. An edit-and-restore
         # can leave the same bytes but a different file version.
         versions = {}

@@ -56,7 +56,7 @@ def maven_environment_references(paths):
     return tuple(sorted(names))
 
 
-def maven_configuration_files(project, additional=()):
+def maven_configuration_files(project, additional=(), *, include_profiles=False):
     """Small Maven inputs, including parent chains of Probe-discovered modules.
 
     Do not scan sources, artifacts or the repository. Maven still resolves
@@ -79,9 +79,13 @@ def maven_configuration_files(project, additional=()):
             continue  # Keep its hash; Maven will report malformed configuration.
         if root.tag.rsplit("}", 1)[-1] != "project":
             continue
-        for module in root.findall("./{*}modules/{*}module"):
+        modules = root.findall("./{*}modules/{*}module")
+        if include_profiles:
+            modules.extend(root.findall("./{*}profiles/{*}profile/{*}modules/{*}module"))
+        for module in modules:
             if module.text and "${" not in module.text:
-                pending.append(path.parent / module.text.strip() / "pom.xml")
+                entry = path.parent / module.text.strip()
+                pending.append(entry if entry.suffix == ".xml" and entry.is_file() else entry / "pom.xml")
         parent = root.find("{*}parent")
         if parent is not None:
             relative = parent.find("{*}relativePath")
