@@ -47,6 +47,7 @@ final class SourcePreparation {
     void execute(MavenSession session, MavenProject project, boolean tests) throws MojoExecutionException {
         MavenProject previous = session.getCurrentProject();
         Set<String> inputs = new LinkedHashSet<>();
+        inputs.addAll(ExportBuildWorldMojo.contextPaths(project, ReactorAttachments.DESCRIPTORS));
         Set<String> namedOutputs = new LinkedHashSet<>();
         Map<String,String> sourceOverrides = new LinkedHashMap<>();
         Set<String> registrations = new LinkedHashSet<>();

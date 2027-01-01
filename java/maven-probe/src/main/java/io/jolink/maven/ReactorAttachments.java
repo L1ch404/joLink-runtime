@@ -21,47 +21,99 @@ import org.w3c.dom.NodeList;
 
 /** Plugin inputs can name an attached reactor artifact without a Java dependency. */
 final class ReactorAttachments {
+    static final String DESCRIPTORS = "jolink.reactor.packageDescriptors";
+
+    /** Late unpacking of versioned classes is for the multi-release JAR, not
+     * the exploded class path seen by Maven compile/test. Require evidence
+     * for every item; a mixed archive still needs its ordinary processing. */
+    static boolean versionedOverlay(MavenSession session, MojoExecution consumer,
+                                    LifecycleExecutionPlanCalculator plans) throws Exception {
+        if (!"org.apache.maven.plugins".equals(consumer.getGroupId())
+                || !"maven-dependency-plugin".equals(consumer.getArtifactId())
+                || !"unpack".equals(consumer.getGoal())
+                || "process-classes".equals(consumer.getLifecyclePhase())) return false;
+        MavenProject current = session.getCurrentProject();
+        Xpp3Dom config = consumer.getConfiguration(), items = config.getChild("artifactItems");
+        if (items == null || items.getChildCount() == 0) return false;
+        PluginParameterExpressionEvaluator reader = new PluginParameterExpressionEvaluator(session, consumer);
+        File versions = new File(current.getBuild().getOutputDirectory(), "META-INF/versions").getCanonicalFile();
+        Set<String> inputs = new LinkedHashSet<>(ExportBuildWorldMojo.contextPaths(current, DESCRIPTORS));
+        for (Xpp3Dom item : items.getChildren()) {
+            Xpp3Dom dir = item.getChild("outputDirectory");
+            Object output = MojoParameters.value(dir == null ? config.getChild("outputDirectory") : dir, reader);
+            if (output == null) return false;
+            File base = reader.alignToBaseDirectory(new File(output.toString()));
+            if (!visit(session, request(current, item, reader), plans, "package", inputs,
+                    (assembly, producer, e) -> assembly.onlyVersions(base, versions))) return false;
+        }
+        current.setContextValue(DESCRIPTORS, new ArrayList<>(inputs));
+        return true;
+    }
+
+    private boolean onlyVersions(File base, File versions) throws Exception {
+        if (!nodes(root, "files|dependencySets|moduleSets|componentDescriptors|containerDescriptorHandlers").isEmpty())
+            return false;
+        List<Node> sets = nodes(root, "fileSets/fileSet");
+        for (Node set : sets) {
+            String output = values(set, "outputDirectory").stream().findFirst().orElse("");
+            if (!new File(base, output).getCanonicalFile().toPath().startsWith(versions.toPath())) return false;
+        }
+        return !sets.isEmpty();
+    }
+
     static void prepare(MavenSession session, MojoExecution consumer, LifecycleExecutionPlanCalculator plans,
             BuildPluginManager plugins, Set<String> inputs, ResourcePreparation resources) throws Exception {
         Xpp3Dom config = consumer.getConfiguration();
         Xpp3Dom items = config == null ? null : config.getChild("artifactItems");
         if (items == null) return;
         PluginParameterExpressionEvaluator reader = new PluginParameterExpressionEvaluator(session, consumer);
-        MavenProject current = session.getCurrentProject();
         for (Xpp3Dom item : items.getChildren("artifactItem")) {
-            Dependency request = request(current, item, reader);
-            if (request.getClassifier() == null || request.getVersion() == null) continue;
-            String gav = request.getGroupId() + ":" + request.getArtifactId() + ":" + request.getVersion();
-            MavenProject producer = session.getProjectMap().get(gav);
-            if (producer == null || producer == current || !"pom".equals(producer.getPackaging())) continue;
-            try {
-                session.setCurrentProject(producer);
-                List<Object> tasks = Collections.singletonList(new LifecycleTask(consumer.getLifecyclePhase()));
-                for (MojoExecution e : plans.calculateExecutionPlan(session, producer, tasks, false).getMojoExecutions()) {
-                    if (!"single".equals(e.getGoal()) || !"maven-assembly-plugin".equals(e.getArtifactId())
-                            || !"org.apache.maven.plugins".equals(e.getGroupId())) continue;
-                    plans.setupMojoExecution(session, producer, e);
-                    if (e.getConfiguration() == null) continue;
-                    Xpp3Dom descriptors = e.getConfiguration().getChild("descriptors");
-                    if (descriptors == null) continue;
-                    PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, e);
-                    for (Xpp3Dom descriptor : descriptors.getChildren()) {
-                        File file = evaluator.alignToBaseDirectory(new File(String.valueOf(MojoParameters.value(descriptor, evaluator))));
-                        if (!file.isFile()) continue;
-                        ReactorAttachments assembly = new ReactorAttachments(file, evaluator);
-                        if (!assembly.values(assembly.root, "id").contains(request.getClassifier())
-                                || !assembly.values(assembly.root, "formats/format").contains(request.getType())) continue;
-                        inputs.add(file.getCanonicalPath());
-                        inputs.add(producer.getFile().getCanonicalPath());
-                        assembly.trackSources(session, producer, resources, inputs, plugins, e);
-                        if (producer.getAttachedArtifacts().stream().noneMatch(a -> request.getClassifier().equals(a.getClassifier())
-                                && request.getType().equals(a.getType()))) plugins.executeMojo(session, e);
-                    }
-                }
-            } finally {
-                session.setCurrentProject(current);
-            }
+            Dependency dep = request(session.getCurrentProject(), item, reader);
+            if (dep.getClassifier() == null) continue;
+            visit(session, dep, plans, consumer.getLifecyclePhase(), inputs, (assembly, producer, e) -> {
+                assembly.trackSources(session, producer, resources, inputs, plugins, e);
+                if (producer.getAttachedArtifacts().stream().noneMatch(a -> dep.getClassifier().equals(a.getClassifier())
+                        && dep.getType().equals(a.getType()))) plugins.executeMojo(session, e);
+                return true;
+            });
         }
+    }
+
+    private interface Visitor {
+        boolean accept(ReactorAttachments assembly, MavenProject producer, MojoExecution e) throws Exception;
+    }
+
+    private static boolean visit(MavenSession session, Dependency dep, LifecycleExecutionPlanCalculator plans,
+                                 String phase, Set<String> inputs, Visitor visitor) throws Exception {
+        if (dep.getVersion() == null) return false;
+        MavenProject current = session.getCurrentProject();
+        MavenProject producer = session.getProjectMap().get(dep.getGroupId() + ":" + dep.getArtifactId() + ":" + dep.getVersion());
+        if (producer == null || producer == current || !"pom".equals(producer.getPackaging())) return false;
+        try {
+            session.setCurrentProject(producer);
+            List<Object> tasks = Collections.singletonList(new LifecycleTask(phase));
+            for (MojoExecution e : plans.calculateExecutionPlan(session, producer, tasks, false).getMojoExecutions()) {
+                if (!"single".equals(e.getGoal()) || !"maven-assembly-plugin".equals(e.getArtifactId())
+                        || !"org.apache.maven.plugins".equals(e.getGroupId())) continue;
+                plans.setupMojoExecution(session, producer, e);
+                Xpp3Dom config = e.getConfiguration();
+                if (config == null || config.getChild("descriptors") == null) continue;
+                PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, e);
+                boolean append = !"false".equals(String.valueOf(MojoParameters.value(config.getChild("appendAssemblyId"), evaluator)));
+                if (append != (dep.getClassifier() != null)) continue;
+                for (Xpp3Dom descriptor : config.getChild("descriptors").getChildren()) {
+                    File file = evaluator.alignToBaseDirectory(new File(String.valueOf(MojoParameters.value(descriptor, evaluator))));
+                    if (!file.isFile()) continue;
+                    ReactorAttachments assembly = new ReactorAttachments(file, evaluator);
+                    if ((append && !assembly.values(assembly.root, "id").contains(dep.getClassifier()))
+                            || !assembly.values(assembly.root, "formats/format").contains(dep.getType())) continue;
+                    inputs.add(file.getCanonicalPath());
+                    inputs.add(producer.getFile().getCanonicalPath());
+                    return visitor.accept(assembly, producer, e);
+                }
+            }
+            return false;
+        } finally { session.setCurrentProject(current); }
     }
 
     // dependency:copy/unpack first match type and classifier in both lists,

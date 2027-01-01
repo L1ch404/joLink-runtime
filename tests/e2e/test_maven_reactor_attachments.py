@@ -11,6 +11,60 @@ from test_java_compile import environment
 from test_mcp_runtime_preparation import make_test_project
 
 
+@pytest.mark.mcp_java_e2e
+def test_packaging_overlay_does_not_force_a_reactor_zip_for_compile(tmp_path):
+    env = environment(tmp_path)
+    app = make_test_project(tmp_path, reserve_local_port())
+    header = "<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><version>1</version>"
+    (tmp_path / "pom.xml").write_text(header + """<artifactId>root</artifactId><packaging>pom</packaging>
+        <modules><module>layer</module><module>lib</module><module>project</module></modules></project>""")
+    layer = tmp_path / "layer"
+    layer.mkdir()
+    (layer / "pom.xml").write_text(header + """<artifactId>layer</artifactId><packaging>pom</packaging>
+      <build><plugins><plugin><artifactId>maven-assembly-plugin</artifactId><version>3.7.1</version>
+      <executions><execution><id>zip</id><phase>package</phase><goals><goal>single</goal></goals>
+      <configuration><appendAssemblyId>false</appendAssemblyId><descriptors><descriptor>layer.xml</descriptor>
+      </descriptors></configuration></execution></executions></plugin></plugins></build></project>""")
+    descriptor = layer / "layer.xml"
+    descriptor.write_text("""<assembly><id>overlay</id><formats><format>zip</format></formats>
+      <fileSets><fileSet><directory>data</directory><outputDirectory>/classes/META-INF/versions/17</outputDirectory>
+      </fileSet></fileSets></assembly>""")
+    lib = tmp_path / "lib"
+    src = lib / "src/main/java/example"
+    src.mkdir(parents=True)
+    (src / "Lib.java").write_text("package example; public class Lib {public static int n(){return 42;}}")
+    (lib / "pom.xml").write_text(header + """<artifactId>lib</artifactId><properties>
+      <maven.compiler.release>11</maven.compiler.release></properties><build><plugins>
+      <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
+      <plugin><artifactId>maven-dependency-plugin</artifactId><version>3.11.0</version>
+      <executions><execution><id>layer</id><phase>prepare-package</phase><goals><goal>unpack</goal></goals>
+      <configuration><artifactItems><artifactItem><groupId>example</groupId><artifactId>layer</artifactId>
+      <version>1</version><type>zip</type></artifactItem></artifactItems>
+      <outputDirectory>${project.build.directory}</outputDirectory></configuration>
+      </execution></executions></plugin></plugins></build></project>""")
+    pom = app / "pom.xml"
+    pom.write_text(pom.read_text().replace("</dependencies>", """<dependency><groupId>example</groupId>
+      <artifactId>lib</artifactId><version>1</version></dependency></dependencies>"""))
+    test = app / "src/test/java/example/ReadyTest.java"
+    test.write_text(test.read_text().replace("40+2", "Lib.n()"))
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as stderr:
+            async with open_mcp_session(stderr, environment=env) as s:
+                async def run():
+                    return await call_workflow(s, "java_run_tests", dict(
+                        project_path=str(app), tests=["example.ReadyTest"]))
+                first = await run()
+                assert first.get("passed") and first["environment"]["backend"] == "jdt", first
+                assert (await run())["compiled"] == 0
+                descriptor.write_text(descriptor.read_text().replace("</fileSets>",
+                    "<fileSet><directory>data</directory><outputDirectory>/classes/base</outputDirectory></fileSet></fileSets>"))
+                needed = await run()
+                assert not needed["ok"] and "example:layer:zip" in str(needed), needed
+
+    anyio.run(scenario)
+
+
 def _fixture(base, selector, mode):
     port = reserve_local_port()
     app = make_test_project(base, port)

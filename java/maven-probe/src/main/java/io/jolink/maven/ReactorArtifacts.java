@@ -43,6 +43,7 @@ final class ReactorArtifacts {
                     Collections.<Object>singletonList(new LifecycleTask("package")), false).getMojoExecutions()) {
                 if (!PHASES.contains(e.getLifecyclePhase())) continue;
                 plans.setupMojoExecution(session, project, e);
+                if (ReactorAttachments.versionedOverlay(session, e, plans)) continue;
                 if ("org.apache.maven.plugins".equals(e.getGroupId()) && "maven-jar-plugin".equals(e.getArtifactId())
                         && "test-jar".equals(e.getGoal())) {
                     PluginParameterExpressionEvaluator evaluator = new PluginParameterExpressionEvaluator(session, e);
