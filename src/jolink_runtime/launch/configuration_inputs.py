@@ -210,8 +210,8 @@ def preparation_stamps(paths, roots=(), resource_sets=(), named_outputs=(), base
             stat = path.stat()
             # A generated resource may also be an explicitly observed output.
             # Preserve that content-aware comparison over the broad resource tree.
-            if resource.get("java_headers") and path.suffix == ".java":
-                result.setdefault(str(path), by_content(path, stat, resource["java_headers"]))
+            if (resource.get("java_headers") or resource.get("java_content")) and path.suffix == ".java":
+                result.setdefault(str(path), by_content(path, stat, resource.get("java_headers")))
             else:
                 result.setdefault(str(path), [stat.st_mtime_ns, stat.st_size])
     return result

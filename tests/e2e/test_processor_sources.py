@@ -14,7 +14,8 @@ from test_build_configuration_mcp import project_fixture
 
 @pytest.mark.mcp_java_e2e
 @pytest.mark.parametrize("system", ["maven", "gradle"])
-def test_javac_only_source_generator_reuses_and_retires_outputs(tmp_path, system):
+@pytest.mark.parametrize("uses_trees", [False, True])
+def test_javac_only_source_generator_reuses_and_retires_outputs(tmp_path, system, uses_trees):
     env = environment(tmp_path)
     tool = tmp_path / "Names.java"
     tool.write_text("""import java.util.Set;
@@ -27,16 +28,21 @@ public class Names extends AbstractProcessor {
    if(!e.getSimpleName().toString().startsWith("Input")) continue;
    if(!processingEnv.getClass().getName().startsWith("com.sun.tools.javac."))
     throw new IllegalStateException("requires javac");
+   int v = 42;
    String name = "From" + e.getSimpleName();
    try (java.io.Writer w = processingEnv.getFiler().createSourceFile("example."+name).openWriter()) {
-    w.write("package example; public class "+name+" { public static int n(){return 42;} }");
+    w.write("package example; public class "+name+" { public static int n(){return "+v+";} }");
    } catch (Exception error) { throw new RuntimeException(error); }
   }
   return false;
  }
 }""")
+    if uses_trees:
+        tool.write_text(tool.read_text().replace("int v = 42;", """
+   String tree = com.sun.source.util.Trees.instance(processingEnv).getTree(e).toString();
+   int v = tree.contains("return 39;") ? 39 : 42;"""))
     subprocess.run([Path(env["JAVA_HOME"]) / "bin" / ("javac.exe" if os.name == "nt" else "javac"),
-                    "-proc:none", "--release", "8", tool], check=True)
+                    "-proc:none", tool], check=True)
     jar = tmp_path / "names.jar"
     with zipfile.ZipFile(jar, "w") as archive:
         archive.write(tool.with_suffix(".class"), "Names.class")
@@ -51,7 +57,7 @@ public class Names extends AbstractProcessor {
     src = project / "src/main/java/example"
     (src / "InputA.java").write_text("package example; class InputA {}")
     second = src / "InputB.java"
-    second.write_text("package example; class InputB {}")
+    second.write_text("package example; class InputB { int k(){return 42;} }")
     app.write_text(app.read_text().replace("Character.toString((char)s.read())", "String.valueOf(FromInputA.n())"))
     test = project / "src/test/java/example/ReadyTest.java"
     test.write_text(test.read_text().replace('System.getProperty("expected"),App.value()', "42,FromInputB.n()"))
@@ -77,13 +83,22 @@ public class Names extends AbstractProcessor {
                     if not reopen:
                         continue
                     assert result["compiled"] == 0
+                    if uses_trees:
+                        second.write_text(second.read_text().replace("return 42;", "return 39;"))
+                        changed = await call("java_run_tests", **selected)
+                        assert changed.get("failed") == 1 and "39" in str(changed), changed
+                        assert changed["compiled"] == 2, changed  # InputB and FromInputB, not a new workspace
+                        second.write_text(second.read_text().replace("return 39;", "return 42;"))
+                        restored = await call("java_run_tests", **selected)
+                        assert restored["passed"] and restored["compiled"] == 2, restored
+                        assert (await call("java_run_tests", **selected))["compiled"] == 0
                     try:
                         started = await call("java_start_app", main_class="example.App", ready_port=port,
                                              launch_options={"jdwp_port": reserve_local_port()})
                         assert started.get("startup_state") == "ready", started
                         app.write_text(app.read_text().replace("FromInputA.n()", "FromInputA.n()+1"))
                         assert (await call("java_compile"))["compiled"] == 1
-                        assert log.read_text().count("javac.processing.generated") == 1
+                        assert log.read_text().count("javac.processing.generated") == (4 if uses_trees else 1)
                         for tool_name in ("java_apply_changes", "java_restart_app"):
                             updated = await call(tool_name)
                             assert updated["compiled"] == 0 and updated["environment"]["backend"] == "jdt", updated

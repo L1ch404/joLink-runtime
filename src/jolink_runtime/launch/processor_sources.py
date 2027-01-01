@@ -5,8 +5,10 @@ import hashlib
 import logging
 import os
 import shutil
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import BadZipFile, ZipFile
 
 from .configuration_inputs import preparation_stamps
 from .contracts import BuildOperationSpec
@@ -18,6 +20,30 @@ from .runtime_install import install_lock
 from .source_selection import selected_files
 
 logger = logging.getLogger(__name__)
+
+
+def _uses_source_api(path):
+    stat = Path(path).stat()
+    return _source_api_references(path, (stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns))
+
+
+@lru_cache(maxsize=128)
+def _source_api_references(path, stamp):
+    # Element processing sees declarations. Trees and source-file readers
+    # can also depend on implementation bodies, even through a helper JAR.
+    try:
+        with ZipFile(path) as jar:
+            for name in jar.namelist():
+                if not name.endswith(".class"):
+                    continue
+                data = jar.read(name)
+                if (b"com/sun/source/" in data or b"com/sun/tools/javac/tree/" in data
+                        or b"java/nio/file/Files" in data
+                        or (b"javax/tools/StandardLocation" in data and b"SOURCE_PATH" in data)):
+                    return True
+    except (OSError, BadZipFile):
+        return True
+    return False
 
 
 def _processor_failure(diagnostics, name):
@@ -70,8 +96,9 @@ def prepare_processors(model, execute, *, diagnostics=None):
     # A live reactor class directory is not a stable classpath for a standalone javac.
     if any(not Path(p).is_file() for p in (*m["classpath"], *m["processor_entries"])):
         return model
-    trees = [dict(m.get("source_patterns", {}), directory=p, java_headers=m["source_encoding"])
-             for p in m["source_roots"]]
+    full = any(_uses_source_api(p) for p in m["processor_entries"])
+    tracking = {"java_content": True} if full else {"java_headers": m["source_encoding"]}
+    trees = [dict(m.get("source_patterns", {}), directory=p, **tracking) for p in m["source_roots"]]
     deps = [*m["processor_entries"], *m["classpath"], *m.get("processor_output_roots", ()),
             *map(str, _option_files(m.get("processor_options", {})))]
     with install_lock(base / ".lock", waiting_phase="annotation_processing"):
@@ -90,7 +117,7 @@ def _source_tree(m, trees, deps, index, execute):
     inputs = preparation_stamps(deps, resource_sets=trees)
     key = _fingerprint({p: v["sha256"] if isinstance(v, dict) else v for p, v in inputs.items()})
     saved = JdtWorkspaceStore._read_json(index)
-    output = base / _fingerprint(saved.get("files", {}))
+    output = base / "generated"
     if (saved.get("key") != key or not output.is_dir()
             or saved.get("stamps") != preparation_stamps([output])):
         with TemporaryDirectory(dir=base) as temp:
@@ -103,14 +130,19 @@ def _source_tree(m, trees, deps, index, execute):
             files = _contents(generated)
             if not files and not saved:
                 return None
-            # Unrelated declarations can trigger a fresh processor round and
-            # still produce identical sources. Retain their JDT root and mtimes.
-            output = base / _fingerprint(files)
-            if output.exists() and _contents(output) != files:
-                output.rename(directory / "damaged")
+            # This is a source root, not a runtime classpath. Keep its identity
+            # across rounds so JavaBuilder sees only added/changed/deleted files.
             if not output.exists():
                 generated.rename(output)
-            _atomic_json(index, dict(key=key, files=files, stamps=preparation_stamps([output])))
+            else:
+                previous = _contents(output)
+                for name in previous.keys() - files.keys():
+                    (output / name).unlink()
+                for name, digest in files.items():
+                    if previous.get(name) != digest:
+                        (output / name).parent.mkdir(parents=True, exist_ok=True)
+                        (generated / name).replace(output / name)
+            _atomic_json(index, dict(key=key, stamps=preparation_stamps([output])))
         logger.info("javac.processing.generated module=%s", m["module_root"])
     return output
 

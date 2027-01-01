@@ -1,6 +1,7 @@
 """Only isolated source generators may replace Eclipse annotation processing."""
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
@@ -14,7 +15,8 @@ def _model(tmp_path, monkeypatch):
     root.mkdir()
     (root / "A.java").write_text("class A { int n(){return 1;} }")
     jar = tmp_path / "tools.jar"
-    jar.touch()
+    with ZipFile(jar, "w") as archive:
+        archive.writestr("tool/Generator.class", b"javax/lang/model/element/TypeElement")
     output = tmp_path / "resources"
     output.mkdir()
     (output / "metadata").write_text("original")
@@ -57,6 +59,17 @@ def test_uses_diagnostic_origin_and_reuses_generated_tree(tmp_path, monkeypatch)
     assert prepare() == result and len(calls) == 3
     assert not (path / "Obsolete.java").exists()
     assert model["modules"][0]["processor_entries"]
+
+
+def test_body_reader_in_processor_dependency_tracks_replacement(tmp_path):
+    path = tmp_path / "processor-helper.jar"
+    for api, expected in (("javax/lang/model/element/Element", False),
+                          ("com/sun/source/util/Trees", True),
+                          ("javax/tools/StandardLocation.SOURCE_PATH", True),
+                          ("javax/lang/model/type/TypeMirror", False)):
+        with ZipFile(path, "w") as jar:
+            jar.writestr("pkg/Helper.class", api.encode())
+        assert sources._uses_source_api(path) is expected
 
 
 @pytest.mark.parametrize("product", ["classes/Bean.class", "classes/metadata", "generated/info.txt", None])
