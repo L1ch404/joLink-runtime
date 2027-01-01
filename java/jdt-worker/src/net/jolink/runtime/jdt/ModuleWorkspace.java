@@ -119,8 +119,13 @@ final class ModuleWorkspace {
 
     String modulePackages() {
         List<String> entries = new ArrayList<>();
-        for (IProject project : projects)
+        for (IProject project : projects) {
+            // Split tests can define a replacement descriptor that is valid
+            // only in their merged test view. Neither it nor a version layer
+            // defines another exploded module in the application JVM.
+            if (testProjects.contains(project) || versionedOutputs.containsKey(project)) continue;
             entries.add(json(project.getName()) + ":" + JavaModuleSupport.runtimePackages(project));
+        }
         return "{" + String.join(",", entries) + "}";
     }
 

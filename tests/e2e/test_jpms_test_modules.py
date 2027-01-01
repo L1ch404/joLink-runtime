@@ -71,7 +71,7 @@ public class ViewTest {
                 assert await tests(session) == 1
                 try:
                     started = await call_workflow(session, "app", launch)
-                    assert started["ok"], started
+                    assert started["ok"], started.get("error", started)
                     assert _http(port) == "example.app|none|v1|resource-v1"
                     source.write_text(source.read_text().replace('"v1"', '"v2"'))
                     expected.write_text("v2")
@@ -81,6 +81,14 @@ public class ViewTest {
                                                     dict(action="restart", hotswap=False, timeout=30))
                     assert restarted["ok"], restarted
                     assert _http(port) == "example.app|none|v2|resource-v1"
+                    source.write_text(source.read_text().replace('"v2"', '"v3"'))
+                    expected.write_text("v3")
+                    compiled = await call_workflow(session, "java_compile", {"project_path": str(app)})
+                    assert compiled["compiled"] == 1 and compiled["environment"]["backend"] == "jdt", compiled
+                    assert _http(port) == "example.app|none|v2|resource-v1"
+                    applied = await call_workflow(session, "java_apply_changes", {})
+                    assert applied["ok"] and applied["compiled"] == 0, applied
+                    assert _http(port) == "example.app|none|v3|resource-v1"
                 finally:
                     await fixture_call(session, "app", {"action": "stop"})
             async with open_mcp_session(log, environment=env) as session:
