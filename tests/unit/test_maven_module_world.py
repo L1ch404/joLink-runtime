@@ -12,7 +12,7 @@ def test_versioned_compilers_require_separate_sources_and_ordered_release_output
     def task(version, **changes):
         result = dict(scope="main", source_level=version, target_level=version, declared_release=version,
                       source_roots=[str(tmp_path / f"java{version}")], processor_entries=[], lombok_entries=[],
-                      output_directory=str(root / "META-INF/versions" / str(version)))
+                      source_patterns={}, output_directory=str(root / "META-INF/versions" / str(version)))
         return dict(result, **changes)
 
     def eligible(*layers):
@@ -25,6 +25,12 @@ def test_versioned_compilers_require_separate_sources_and_ordered_release_output
     assert not eligible(task(11, source_roots=[str(tmp_path / "java8/subset")]))
     assert not eligible(task(11, requires_native=True))
     assert not eligible(task(11, processor_entries=["tool.jar"]))
+    first = task(8, output_directory=str(root), source_patterns={"includes": ["**/Api.java"]})
+    rest = task(8, output_directory=str(root), source_patterns={"excludes": ["**/Api.java"]})
+    module = dict(compile_tasks=[first, rest, task(11)], output_directory=str(root))
+    assert _release_layers(module)
+    rest["source_patterns"] = {"excludes": ["**/Other.java"]}
+    assert not _release_layers(module)
 
 
 def test_reactor_patch_must_match_the_producer_module_and_test_classpath(tmp_path):

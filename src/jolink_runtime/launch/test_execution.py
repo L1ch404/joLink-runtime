@@ -326,6 +326,10 @@ def run_test_executions(runner, project, attempt, directory):
                 "The test execution groups exceeded their shared execution timeout.",
             )
         extra = options.pop("additional_classpath", ())
+        # Surefire can name a reactor output explicitly (including a
+        # META-INF/versions/N subtree). Use its private output, not target/.
+        if extra and hasattr(project.compiler, "runtime_classpath"):
+            extra = project.compiler.runtime_classpath(extra)
         group_directory = directory if len(groups) == 1 else directory / str(index)
         output_log = TestOutputLog(group_directory / "test.log", (execution or {}).get("id", ""))
         attempt.output_logs += (output_log,)

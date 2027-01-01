@@ -1,6 +1,9 @@
 """Real MCP: inputs attached to an execution/task, not to the project's default roots."""
 
 import json
+import os
+import shutil
+import subprocess
 from urllib.request import ProxyHandler, build_opener
 
 import anyio
@@ -9,6 +12,64 @@ import pytest
 from java_support import call_workflow, open_mcp_session, reserve_local_port
 from test_build_configuration_mcp import project_fixture
 from test_java_compile import environment
+
+
+@pytest.mark.mcp_java_e2e
+def test_partitioned_base_and_modular_release_have_distinct_compiler_and_runner_views(tmp_path):
+    env = environment(tmp_path)
+    root, _, pom, app, _ = project_fixture(tmp_path, "maven", False)
+    pom.write_text(pom.read_text().replace("3.13.0</version></plugin>", """3.13.0</version><executions>
+<execution><id>default-compile</id><configuration>
+<includes><include>**/Api.java</include></includes></configuration></execution>
+<execution><id>base</id><phase>compile</phase><goals><goal>compile</goal></goals>
+<configuration><release>8</release><excludes><exclude>**/Api.java</exclude></excludes></configuration></execution>
+<execution><id>extra</id><phase>compile</phase><goals><goal>compile</goal></goals>
+<configuration><release>11</release><multiReleaseOutput>true</multiReleaseOutput>
+<compileSourceRoots><root>${project.basedir}/java11</root></compileSourceRoots>
+</configuration></execution></executions></plugin>""").replace("3.2.5</version><configuration>",
+"""3.2.5</version><configuration><useModulePath>false</useModulePath>
+<additionalClasspathElements>
+<additionalClasspathElement>${project.build.outputDirectory}/META-INF/versions/11</additionalClasspathElement>
+</additionalClasspathElements>"""))
+    api = app.with_name("Api.java")
+    api.write_text('package example; public class Api { public static String text(){ return "A"; } }')
+    app.write_text(app.read_text().replace("Character.toString((char)s.read())", "Api.text()"))
+    layer = root / "java11" / "other" / "Layer.java"
+    layer.parent.mkdir(parents=True)
+    descriptor = root / "java11/module-info.java"
+    good = "module layered { exports example; requires java.net.http; }"
+    descriptor.write_text(good)
+    layer.write_text("""package other;
+public class Layer {
+ public static String text() throws Exception {
+   java.net.http.HttpClient.class.getName();
+   return example.App.value() + " upper ".strip();
+ }
+}""")
+    test = root / "src/test/java/example/ReadyTest.java"
+    test.write_text(test.read_text().replace('App.value()', 'Class.forName("other.Layer").getMethod("text").invoke(null)')
+                    .replace('System.getProperty("expected")', 'Api.text()+"upper"'))
+    native = tmp_path / "native"
+    shutil.copytree(root, native)
+    subprocess.run(["mvn.cmd" if os.name == "nt" else "mvn", "-B", "-ntp", "test"],
+                   cwd=native, env=env, check=True)
+    params = {"project_path": str(root)}
+
+    async def scenario():
+        with (tmp_path / "mcp.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                async def tests():
+                    r = await call_workflow(session, "java_run_tests", dict(params, tests=["example.ReadyTest"]))
+                    assert r.get("passed") and r["environment"]["backend"] == "jdt", r
+                await tests()
+                api.write_text(api.read_text().replace('"A"', '"B"'))
+                await tests()
+                descriptor.write_text("module layered { exports example; }")
+                failed = await call_workflow(session, "java_compile", params)
+                assert not failed["ok"] and "java.net.http" in str(failed), failed
+                descriptor.write_text(good)
+                await tests()
+    anyio.run(scenario)
 
 
 @pytest.mark.mcp_java_e2e

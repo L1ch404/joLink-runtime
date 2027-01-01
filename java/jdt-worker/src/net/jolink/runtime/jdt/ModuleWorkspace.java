@@ -45,6 +45,15 @@ final class ModuleWorkspace {
                 if (!test || !refreshTests) reopened = false;
             } else if (reuse) restored.add(name);
             if (!project.isOpen()) project.open(null);
+            String automaticName = properties.getProperty(name + ".automatic_name");
+            if (automaticName != null && !restored.contains(name)) {
+                IFile manifest = project.getFile("META-INF/MANIFEST.MF");
+                ensureParents(manifest.getParent());
+                var bytes = ("Manifest-Version: 1.0\nAutomatic-Module-Name: " + automaticName + "\n\n")
+                        .getBytes(StandardCharsets.UTF_8);
+                if (manifest.exists()) manifest.setContents(new java.io.ByteArrayInputStream(bytes), true, false, null);
+                else manifest.create(new java.io.ByteArrayInputStream(bytes), true, null);
+            }
             projects.add(project);
             if (test) testProjects.add(project);
         }
@@ -59,7 +68,7 @@ final class ModuleWorkspace {
             String owner = properties.getProperty(prefix + "versioned_output");
             if (owner != null) {
                 versionedOutputs.put(workspace.getRoot().getProject(name),
-                        workspace.getRoot().getProject(owner).getFolder("bin/META-INF/versions/" + level));
+                        workspace.getRoot().getFolder(new org.eclipse.core.runtime.Path("/" + owner)));
             }
             module.configureModules(properties.getProperty(prefix + "module_path"),
                     properties.getProperty(prefix + "patch_module"),

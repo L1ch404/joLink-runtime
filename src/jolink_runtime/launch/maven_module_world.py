@@ -138,53 +138,89 @@ def _compiler_tasks(module, snapshot, root, build_jdk, local_outputs):
         module["compile_tasks"] = tasks
 
 
+def _disjoint(left, right):
+    """Only use declared roots and complementary filters, never current file membership."""
+    if not any(p.is_relative_to(q) or q.is_relative_to(p) for p in map(Path, left["source_roots"])
+               for q in map(Path, right["source_roots"])):
+        return True
+    if left["source_roots"] != right["source_roots"]:
+        return False
+    for a, b in ((left, right), (right, left)):
+        includes = a.get("source_patterns", {}).get("includes")
+        if includes and set(includes).issubset(b.get("source_patterns", {}).get("excludes", ())):
+            return True
+    return False
+
+
 def _release_layers(module):
-    """Only disjoint sources with one output per release form independent projects."""
     tasks = [t for t in module.get("compile_tasks", ()) if t["scope"] == "main"]
     if len(tasks) < 2 or tasks[0]["output_directory"] != module["output_directory"]:
         return False
-    roots = set()
     versions = set()
+    descriptor = module.get("module_name")
     for index, task in enumerate(tasks):
         if (task.get("requires_native") or task["processor_entries"] or task["lombok_entries"]
                 or task.get("source_level") not in SUPPORTED_JAVA_LEVELS
-                or task.get("target_level") not in SUPPORTED_JAVA_LEVELS or not task["source_roots"]):
+                or task.get("target_level") not in SUPPORTED_JAVA_LEVELS or not task["source_roots"]
+                or any(not _disjoint(task, prev) for prev in tasks[:index])):
             return False
-        for source in map(Path, task["source_roots"]):
-            if any(source.is_relative_to(p) or p.is_relative_to(source) for p in roots):
+        if task.get("module_name"):
+            if descriptor and task["module_name"] != descriptor:
                 return False
-            roots.add(source)
-        if index:
-            level = task["declared_release"]
-            expected = Path(module["output_directory"]) / "META-INF/versions" / str(level)
-            if (not level or level < 9 or level in versions or task.get("module_name")
-                    or task.get("patch_module") or Path(task["output_directory"]) != expected):
+            descriptor = task["module_name"]
+        if task["output_directory"] == module["output_directory"]:
+            if versions or task["target_level"] != tasks[0]["target_level"]:
                 return False
-            versions.add(level)
-    return True
+            continue
+        level = task["declared_release"]
+        expected = Path(module["output_directory"]) / "META-INF/versions" / str(level)
+        if (not level or level < 9 or level in versions or task.get("patch_module")
+                or Path(task["output_directory"]) != expected):
+            return False
+        versions.add(level)
+    return bool(versions)
 
 
 def release_projects(module):
-    """Leave the original execution graph available for native compiler retries."""
+    """One project per pass. The last base pass publishes the combined classpath root."""
     if not module.get("release_layers"):
         yield module
         return
-    base, *layers = (t for t in module["compile_tasks"] if t["scope"] == "main")
     owner = module["output_directory"]
-    auxiliary = [t["output_directory"] for t in layers]
-    for task in (base, *layers):
+    tasks = [t for t in module["compile_tasks"] if t["scope"] == "main"]
+    base = max(i for i, t in enumerate(tasks) if t["output_directory"] == owner)
+    previous = []
+    projects = []
+    for index, task in enumerate(tasks):
         home, release = resolve_compile_platform(
             Path(task["compiler_java_home"]), compiler_major=task["compiler_jdk_major"],
             target_level=task["target_level"], release_level=task["declared_release"])
-        if task is base:
-            project = dict(module, additional_outputs=auxiliary)
+        if index == base:
+            project = dict(module, **task, additional_outputs=[t["output_directory"] for t in tasks[base + 1:]])
+            if previous and "test_compiler" in module:
+                test = module["test_compiler"]
+                project["test_compiler"] = dict(test, classpath=[*previous, *test["classpath"]])
         else:
             project = dict(task, module_root=module["module_root"], source_set="release:" + task["id"],
-                           versioned_output=owner, classpath=[owner, *module["classpath"]],
-                           test_source_roots=[], test_classpath=[], resource_roots=[])
-        yield dict(project, source_roots=task["source_roots"], source_patterns=task["source_patterns"],
-                   source_level=task["source_level"], target_level=task["target_level"],
-                   processor_source_roots=task["source_roots"], target_java_home=str(home), release_level=release)
+                           versioned_output=owner, test_source_roots=[], test_classpath=[], resource_roots=[])
+            if index < base:
+                # Logical graph key only. The Worker writes to its own private project.
+                project["output_directory"] = str(Path(owner) / ".jolink-parts" / str(index))
+        project.update(source_roots=task["source_roots"], source_patterns=task["source_patterns"],
+                       classpath=[*previous, *module["classpath"]], source_level=task["source_level"],
+                       target_level=task["target_level"], processor_source_roots=task["source_roots"],
+                       target_java_home=str(home), release_level=release)
+        if index > base and task.get("module_name"):
+            project["module_path"] = list(dict.fromkeys((owner, *task["module_path"])))
+            # A Java 8 base has no descriptor. JDT uses the prerequisite's
+            # private manifest to bind its packages to the same named module.
+            if not projects[base].get("module_name"):
+                projects[base]["automatic_name"] = task["module_name"]
+        projects.append(project)
+        if index <= base:
+            previous.append(project["output_directory"])
+    yield projects.pop(base)
+    yield from projects
 
 
 def skipped_preparation_steps(modules) -> tuple[str, ...]:

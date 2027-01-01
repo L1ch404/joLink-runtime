@@ -36,7 +36,7 @@ def compilation_modules(modules):
         "source_encoding", "source_level", "target_level", "release_level", "target_java_home", "method_parameters",
         "processor_entries", "processor_names", "processor_options", "lombok_entries", "test_compiler",
         "generated_source_directory", "generation_stage", "precompile", "test_compiler_inputs",
-        "additional_outputs", "versioned_output",
+        "additional_outputs", "versioned_output", "automatic_name",
         "processor_source_roots", "processor_output_roots", "processor_cache_files",
         "module_name", "module_descriptor", "module_path", "patch_module", "add_reads", "add_exports",
         "add_modules", "enable_preview",
@@ -430,8 +430,13 @@ class ModuleCompileSession(PersistentJdtCompileSession):
                 else:
                     entries.append("project:" + local if local else entry)
             prefix = name + "."
+            if module.get("automatic_name") and module.get("scope") != "test":
+                properties.append(prefix + "automatic_name=" + module["automatic_name"])
             if owner := module.get("versioned_output"):
-                properties.append(prefix + "versioned_output=" + names[owner])
+                output = Path(module["output_directory"])
+                folder = output.relative_to(owner).as_posix()
+                properties.append(prefix + "versioned_output=" + names[owner] + "/bin"
+                                  + ("/" + folder if folder.startswith("META-INF/versions/") else ""))
             if module.get("enable_preview"):
                 properties.append(prefix + "enable_preview=true")
             for field in ("module_path", "add_reads", "add_exports", "add_modules"):
