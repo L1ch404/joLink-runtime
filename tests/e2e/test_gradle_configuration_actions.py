@@ -15,6 +15,53 @@ from test_build_configuration_mcp import project_fixture
 
 
 @pytest.mark.mcp_java_e2e
+@pytest.mark.parametrize("version", ["3.1.0", "4.0.1", "4.3.0"])
+def test_error_prone_fork_setup_keeps_java_compilation_in_jdt(tmp_path, version):
+    from test_java_compile import environment
+
+    env = environment(tmp_path)
+    cache = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
+    plugin = cache / "caches/modules-2/files-2.1/net.ltgt.gradle/gradle-errorprone-plugin" / version
+    jar = next(plugin.glob(f"*/gradle-errorprone-plugin-{version}.jar"), None)
+    if jar is None:
+        pytest.skip(f"cached Error Prone plugin {version} is required")
+    root, _, config, source, port = project_fixture(tmp_path, "gradle", False)
+    config.write_text(f"""buildscript {{ dependencies {{ classpath files('{jar.as_posix()}') }} }}
+""" + config.read_text() + """
+apply plugin: 'net.ltgt.errorprone'
+tasks.withType(JavaCompile).configureEach {
+    options.errorprone.enabled = true
+    options.compilerArgs += ['-parameters']
+}
+""")
+    async def scenario():
+        def body():
+            with urlopen(f"http://127.0.0.1:{port}", timeout=5) as reply:
+                return reply.read()
+        with (tmp_path / "mcp.log").open("w") as log:
+            async with open_mcp_session(log, environment=env) as session:
+                async def call(tool, **options):
+                    return await call_workflow(session, tool, dict(project_path=str(root), **options))
+                compiled = await call("java_compile")
+                assert compiled.get("environment", {}).get("backend") == "jdt", compiled
+                result = await call("java_run_tests", tests=["example.ReadyTest"])
+                assert result.get("passed") and result["environment"]["backend"] == "jdt", result
+                assert "Error Prone" in str(result.get("warnings")), result
+                try:
+                    ready = await call("java_start_app", main_class="example.App", ready_port=port,
+                                       launch_options={"jdwp_port": reserve_local_port()})
+                    assert ready.get("startup_state") == "ready" and body() == b"A", ready
+                    source.write_text(source.read_text().replace("(char)s.read()", "(char)(s.read()+1)"))
+                    for action in ("java_apply_changes", "java_restart_app"):
+                        updated = await call(action)
+                        assert updated.get("ok") and updated["environment"]["backend"] == "jdt", updated
+                        assert body() == b"B"
+                finally:
+                    await call("java_stop_app")
+    anyio.run(scenario)
+
+
+@pytest.mark.mcp_java_e2e
 @pytest.mark.parametrize("version,processor", [
     ("3.5.0", True), ("4.0.10", False), ("4.1.1", False), ("4.2.0", True), ("4.2.0", False),
 ])

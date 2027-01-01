@@ -42,6 +42,7 @@ _JAVAC_CHECK_POLICIES = frozenset(
         "-XDcompilePolicy=simple",
         "--should-stop=ifError=FLOW",
         "-XDshould-stop.ifError=FLOW",
+        "-XDshouldStopPolicyIfError=FLOW",
         "-XDaddTypeAnnotationsToSymbol=true",
     }
 )

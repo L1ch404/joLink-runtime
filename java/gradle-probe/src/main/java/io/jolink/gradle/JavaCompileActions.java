@@ -98,6 +98,7 @@ final class JavaCompileActions {
                     configure.add(action);
                     break;
                 case "net.ltgt.gradle.errorprone.ErrorPronePlugin$ConfigureForkingTaskAction":
+                case "net.ltgt.gradle.errorprone.ErrorPronePlugin$apply$1$4":
                     // Only selects the javac process. Keep the plugin's actual
                     // ArgumentProviders for the shared compiler policy below.
                     break;

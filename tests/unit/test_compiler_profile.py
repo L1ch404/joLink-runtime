@@ -229,6 +229,8 @@ def test_skip_javac_checks_keeps_parameters_processor_selection_and_values(plugi
     args = [
         "-XDcompilePolicy=simple",
         "--should-stop=ifError=FLOW",
+        "-XDshould-stop.ifError=FLOW",
+        "-XDshouldStopPolicyIfError=FLOW",
         plugin,
         "-J--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
         "-parameters",
@@ -266,6 +268,7 @@ def test_unknown_extensions_and_rewriting_are_not_treated_as_skipped_checks(invo
 
 
 def test_separate_error_prone_options_and_unrelated_jvm_exports():
+    assert classify_compiler_arguments(["-XDshouldStopPolicyIfError=FLOW"]).unresolved_arguments
     unrelated = "-J--add-opens=java.base/java.lang=ALL-UNNAMED"
     profile = classify_compiler_arguments(
         ["-Xplugin:ErrorProne", "-XepCompilingTestOnlyCode", unrelated]
