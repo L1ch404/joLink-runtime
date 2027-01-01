@@ -229,7 +229,8 @@ public final class ExportReactorWorldMojo extends AbstractMojo {
                     if (!postOnly && packaged.contains(p)) production.execute(p, getLog());
                     continue;
                 }
-                new SourcePreparation(executionPlans, pluginManager, getLog()).execute(session, p, testsRequired.contains(p.getId()));
+                new SourcePreparation(executionPlans, pluginManager, getLog()).execute(
+                        session, p, testsRequired.contains(p.getId()), compilersByProject.get(p));
                 if (packaged.contains(p)) {
                     boolean tests = testsRequired.contains(p.getId());
                     CompilerExecutions compilers = compilersByProject.get(p);

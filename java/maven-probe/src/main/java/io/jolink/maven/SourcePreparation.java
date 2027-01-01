@@ -32,6 +32,7 @@ final class SourcePreparation {
     static final String POST_PRODUCTS = "jolink.post.test.products";
     static final String POST_KINDS = "jolink.post.test.kinds";
     static final String POST_OUTPUTS = "jolink.post.test.outputs";
+    static final String POST_PROPERTIES = "jolink.post.properties";
     private static final Set<String> MAIN = new HashSet<>(Arrays.asList(
         "generate-sources", "process-sources", "generate-resources", "process-resources"));
     private static final Set<String> TEST = new HashSet<>(Arrays.asList(
@@ -44,7 +45,7 @@ final class SourcePreparation {
         this.plans = plans; this.plugins = plugins; this.log = log;
     }
 
-    void execute(MavenSession session, MavenProject project, boolean tests) throws MojoExecutionException {
+    void execute(MavenSession session, MavenProject project, boolean tests, CompilerExecutions compilers) throws MojoExecutionException {
         MavenProject previous = session.getCurrentProject();
         Set<String> inputs = new LinkedHashSet<>();
         inputs.addAll(ExportBuildWorldMojo.contextPaths(project, ReactorAttachments.DESCRIPTORS));
@@ -55,6 +56,7 @@ final class SourcePreparation {
         List<String> skipped = new ArrayList<>();
         List<String> post = new ArrayList<>();
         List<String> postKinds = new ArrayList<>();
+        Map<String, String> postProperties = new LinkedHashMap<>();
         Set<String> postOutputs = new LinkedHashSet<>();
         Set<String> javaHeaders = new LinkedHashSet<>();
         Set<String> testCompilerInputs = new LinkedHashSet<>();
@@ -73,6 +75,26 @@ final class SourcePreparation {
             boolean finalCompile = hasMainCompile(lifecycle);
             for (MojoExecution execution : lifecycle) {
                 String phase = execution.getLifecyclePhase();
+                if ((NativeCompilation.compilerGoal(execution, "compile")
+                        && compilers.main.processorPasses.contains(execution.getExecutionId()))
+                        || (tests && NativeCompilation.compilerGoal(execution, "testCompile")
+                        && compilers.test.processorPasses.contains(execution.getExecutionId()))) {
+                    post.add(execution.getGroupId() + ":" + execution.getArtifactId() + ":"
+                            + execution.getGoal() + "@" + execution.getExecutionId());
+                    postKinds.add("compile".equals(execution.getGoal()) ? "main-processor" : "test-processor");
+                    // The detached invocation has not run earlier property producers.
+                    // Carry only the properties actually consumed by this pass.
+                    Xpp3Dom config = project.getGoalConfiguration(execution.getGroupId(), execution.getArtifactId(),
+                            execution.getExecutionId(), execution.getGoal());
+                    if (config != null) {
+                        java.util.regex.Matcher variables = java.util.regex.Pattern.compile("\\$\\{([^}]+)\\}").matcher(config.toString());
+                        while (variables.find()) {
+                            String key = variables.group(1), value = project.getProperties().getProperty(key);
+                            if (value != null) postProperties.put(key, value);
+                        }
+                    }
+                    continue;
+                }
                 if (NativeCompilation.compilerGoal(execution, "compile")) {
                     // A pre-compile execution can build the program which the
                     // following generator runs. Its inputs are the roots known
@@ -240,6 +262,7 @@ final class SourcePreparation {
             project.setContextValue(POST_TEST, post);
             project.setContextValue(POST_KINDS, postKinds);
             project.setContextValue(POST_OUTPUTS, new ArrayList<>(postOutputs));
+            project.setContextValue(POST_PROPERTIES, postProperties);
         } catch (MojoExecutionException error) {
             throw error;
         } catch (Exception error) {

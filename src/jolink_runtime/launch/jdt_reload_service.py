@@ -166,7 +166,8 @@ class JdtReloadService:
             return RuntimeResult(ok=False, error="Reload cancelled.", data={
                 "error_code": "RELOAD_CANCELLED", "applied": False})
         except JdtCompileError as error:
-            if error.error_code in {"GRADLE_NATIVE_COMPILE_FAILED", "MAVEN_NATIVE_COMPILE_FAILED", "MAVEN_PLUGIN_DESCRIPTOR_FAILED"}:
+            if error.error_code in {"GRADLE_NATIVE_COMPILE_FAILED", "MAVEN_NATIVE_COMPILE_FAILED",
+                                    "MAVEN_PLUGIN_DESCRIPTOR_FAILED", "MAVEN_ANNOTATION_PROCESSING_FAILED"}:
                 return RuntimeResult(ok=False, error=str(error), data={
                     "error_code": error.error_code, "applied": False, **error.context})
             if not compiler.ready:

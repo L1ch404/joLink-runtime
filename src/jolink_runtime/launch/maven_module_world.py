@@ -339,6 +339,7 @@ def load_module_worlds(
                 ],
                 "preparation_executions": snapshot.get("preparationExecutions", []),
                 "post_test_executions": snapshot.get("postTestExecutions", []),
+                "post_properties": snapshot.get("postProperties", {}),
                 "post_test_inputs": snapshot.get("postTestInputs", []),
                 "post_test_products": snapshot.get("postTestProducts", []),
                 "post_test_kinds": snapshot.get("postTestKinds", []),

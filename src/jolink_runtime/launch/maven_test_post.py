@@ -92,17 +92,17 @@ class MavenTestPost:
                                  post_test_inputs=m.get("test_compiler_inputs", ())) for m in self.modules]
         self.tasks = {module_name(m["module_root"]): m for m in self.modules if m.get("post_test_executions")}
         self.kinds = {k for m in self.tasks.values() for k in m["post_test_kinds"]}
-        self.main_only = self.kinds == {"plugin-descriptor"}
+        self.main_only = self.kinds <= {"plugin-descriptor", "main-processor"}
         self.root = compiler.root / ("pre-test" if before else "post-test")
         self.test_outputs = {
             compiler.private_project / (name + "_test") / "bin":
                 (compiler.private_project / (name + "_test") / "precompiled" if before else self.root / name / "classes")
-            for name, m in self.tasks.items() if {"test-tree", "test-compiler"}.intersection(m["post_test_kinds"])
+            for name, m in self.tasks.items() if {"test-tree", "test-compiler", "test-processor"}.intersection(m["post_test_kinds"])
         }
         # A check can inspect bytecode but must not replace the runner's classes.
         self.reads_bytecode = bool(self.test_outputs) or "check" in self.kinds
         self.descriptors = {name: self.root / name / "main-resources" for name, m in self.tasks.items()
-                            if "plugin-descriptor" in m["post_test_kinds"]}
+                            if {"plugin-descriptor", "main-processor"}.intersection(m["post_test_kinds"])}
         self.doc_encodings = {p["name"]: p["source_encoding"] for p in compiler.projects
                               if p["name"] in self.descriptors or
                               (p.get("scope") == "test" and "descriptors" in self.kinds)}
@@ -132,6 +132,8 @@ class MavenTestPost:
         if "descriptors" in self.kinds:
             # Old comment-only signatures could already have cached stale XML.
             config.append("javadoc-declarations-v1")
+        if self.kinds.intersection({"main-processor", "test-processor"}):
+            config.append([m.get("post_properties", {}) for m in self.tasks.values()])
         self.config = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
         try:
             self.state = json.loads(self.state_file.read_text(encoding="utf-8"))
@@ -144,6 +146,11 @@ class MavenTestPost:
     def invalidate(self):
         self.state = None
         self.state_file.unlink(missing_ok=True)
+
+    def for_compile_scope(self, scope):
+        if scope == "main":
+            return self.main_only and "main-processor" in self.kinds
+        return bool(self.kinds.intersection({"test-compiler", "check", "test-processor", "main-processor"}))
 
     def _signature(self, relative):
         if relative.endswith(".class"):
@@ -308,6 +315,10 @@ class MavenTestPost:
                 test_classes = staged
             entry = ET.SubElement(manifest, "module", root=module["module_root"],
                                   build=str(build), classes=str(classes), testClasses=str(test_classes))
+            for key, value in module.get("post_properties", {}).items():
+                ET.SubElement(entry, "property", name=key).text = value
+            for source in module.get("source_roots", ()):
+                ET.SubElement(entry, "main").text = source
             for source in module.get("test_source_roots", ()):
                 ET.SubElement(entry, "test").text = source
             for goal in module.get("post_test_executions", ()):
@@ -322,9 +333,11 @@ class MavenTestPost:
             max_output_bytes=16 * 1024 * 1024,
         ))
         if not result.succeeded:
-            raise JdtCompileError("MAVEN_PLUGIN_DESCRIPTOR_FAILED" if self.main_only else
+            raise JdtCompileError("MAVEN_PLUGIN_DESCRIPTOR_FAILED" if self.kinds == {"plugin-descriptor"} else
+                                  "MAVEN_ANNOTATION_PROCESSING_FAILED" if self.main_only else
                                   "MAVEN_TEST_PRE_FAILED" if self.before else "MAVEN_TEST_POST_FAILED",
-                                  "Maven plugin descriptor generation failed." if self.main_only else
+                                  "Maven plugin descriptor generation failed." if self.kinds == {"plugin-descriptor"} else
+                                  "Maven annotation processing failed." if self.main_only else
                                   "Maven test pre-compilation failed." if self.before else "Maven test post-processing failed.",
                                   context={"diagnostics": [{"message": "\n".join(redacted_build_log_tail(log))}],
                                            "compile_log": str(log)})
@@ -339,6 +352,8 @@ class MavenTestPost:
             if resources.exists():
                 shutil.rmtree(resources)
             resources.mkdir(parents=True)
+            if (build / "main-processor").is_dir():
+                shutil.copytree(build / "main-processor", resources, dirs_exist_ok=True)
             for xml in (main / "META-INF/maven").rglob("*.xml"):
                 dest = resources / xml.relative_to(main)
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -346,6 +361,8 @@ class MavenTestPost:
         dest = self.test_outputs.get(self.compiler.private_project / (name + "_test") / "bin")
         if dest is not None:
             staged = build / Path(module["test_output_directory"]).relative_to(module["build_directory"])
+            if (build / "test-processor").is_dir():
+                shutil.copytree(build / "test-processor", staged, dirs_exist_ok=True)
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
                 shutil.rmtree(dest)

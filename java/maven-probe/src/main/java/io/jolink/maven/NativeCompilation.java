@@ -57,6 +57,11 @@ final class NativeCompilation {
                 project.getBuild().setTestOutputDirectory(item.getAttribute("testClasses"));
             }
             if (!postOnly) continue;
+            NodeList properties = item.getElementsByTagName("property");
+            for (int j=0; j<properties.getLength(); j++) {
+                Element property = (Element) properties.item(j);
+                project.getProperties().setProperty(property.getAttribute("name"), property.getTextContent());
+            }
             project.setContextValue("jolink.original.build", project.getBuild().getDirectory());
             project.getBuild().setOutputDirectory(item.getAttribute("classes"));
             project.getBuild().setTestOutputDirectory(item.getAttribute("testClasses"));
@@ -112,6 +117,14 @@ final class NativeCompilation {
                     plans.setupMojoExecution(session, project, e);
                     if (postOnly || testOnly) PostTestExecution.redirect(e.getConfiguration(),
                             (String) project.getContextValue("jolink.original.build"), project.getBuild().getDirectory());
+                    if (postOnly && (compilerGoal(e, "compile") || compilerGoal(e, "testCompile"))) {
+                        // Read the staged classes but write only Filer products
+                        // into a fresh output tree. Existing JDT timestamps must
+                        // not make Maven consider the annotation pass up-to-date.
+                        Xpp3Dom out = e.getConfiguration().getChild("outputDirectory");
+                        out.setValue(new File(project.getBuild().getDirectory(),
+                                compilerGoal(e, "compile") ? "main-processor" : "test-processor").getPath());
+                    }
                     String originalTests = (String) project.getContextValue("jolink.original.tests");
                     if (originalTests != null) {
                         String staged = project.getBuild().getTestOutputDirectory();

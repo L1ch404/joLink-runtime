@@ -600,8 +600,8 @@ class FastTestManager:
                     }
                     return
                 attempt.require_not_cancelled()
-                if (attempt.compile_scope == "test" and getattr(project, "test_post", None)
-                        and project.test_post.kinds.intersection({"test-compiler", "check"})):
+                if (attempt.compile_scope and getattr(project, "test_post", None)
+                        and project.test_post.for_compile_scope(attempt.compile_scope)):
                     project.test_post.ensure(project, attempt, self._supervisor)
                 if attempt.compile_scope:
                     attempt.state = "compiled" if attempt.compile_ms is not None else "up_to_date"

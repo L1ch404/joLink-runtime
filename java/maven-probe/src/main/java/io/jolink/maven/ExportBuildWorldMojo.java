@@ -52,7 +52,7 @@ import org.codehaus.plexus.util.xml.Xpp3Dom;
 )
 public final class ExportBuildWorldMojo extends AbstractMojo {
     private static final String SCHEMA = "jolink.maven-build-world-probe.v2";
-    private static final String PROBE_VERSION = "0.1.0-fasttest138";
+    private static final String PROBE_VERSION = "0.1.0-fasttest140";
     private static final String IMPLEMENTATION_ID_RESOURCE =
         "/META-INF/jolink/probe-implementation-id.txt";
     private static final String PROCESSOR_SERVICE =
@@ -388,6 +388,7 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
         stringList(out, "postTestExecutions", contextPaths(SourcePreparation.POST_TEST), true);
         stringList(out, "postTestKinds", contextPaths(SourcePreparation.POST_KINDS), true);
         stringList(out, "postTestOutputs", contextPaths(SourcePreparation.POST_OUTPUTS), true);
+        TestRuntimeConfiguration.map(out, "postProperties", postProperties(project));
         field(out, "buildDirectory", project.getBuild().getDirectory(), true);
         stringList(out, "compilerJavaHeaders", contextPaths(SourcePreparation.JAVA_HEADERS), true);
         stringList(out, "testCompilerInputs", contextPaths(SourcePreparation.TEST_COMPILER_INPUTS), true);
@@ -997,6 +998,12 @@ public final class ExportBuildWorldMojo extends AbstractMojo {
             comma = true;
         }
         out.append(']');
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> postProperties(MavenProject project) {
+        Object value = project.getContextValue(SourcePreparation.POST_PROPERTIES);
+        return value == null ? java.util.Collections.emptyMap() : (Map<String, String>) value;
     }
 
     private List<String> contextPaths(String key) {

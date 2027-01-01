@@ -349,7 +349,7 @@ final class TestRuntimeConfiguration {
         }
     }
 
-    private static void map(StringBuilder out, String name, Map<String, String> values) {
+    static void map(StringBuilder out, String name, Map<String, String> values) {
         out.append(',').append('"').append(name).append("\":{");
         boolean comma = false;
         for (Map.Entry<String, String> entry : values.entrySet()) {

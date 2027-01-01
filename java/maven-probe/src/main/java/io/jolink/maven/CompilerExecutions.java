@@ -45,6 +45,7 @@ final class CompilerExecutions {
     static final class Scope {
         final List<Pass> passes = new ArrayList<>();
         final List<String> ids = new ArrayList<>();
+        final Set<String> processorPasses = new LinkedHashSet<>();
         final List<Xpp3Dom> configurations = new ArrayList<>();
         Xpp3Dom configuration = new Xpp3Dom("configuration");
         boolean ambiguous;
@@ -161,6 +162,14 @@ final class CompilerExecutions {
                         value instanceof File ? (File) value : new File(value.toString())).getCanonicalFile();
                 }
                 Scope scope = "compile".equals(goal) ? result.main : result.test;
+                // A later -proc:only consumes the first pass; it does not define a
+                // second Java compiler model. Preserve its processor dependencies.
+                if (!scope.ids.isEmpty() && ("only".equals(setting(execution, evaluator, "proc", ""))
+                        || ExportBuildWorldMojo.compilerArguments(selected).contains("-proc:only"))) {
+                    scope.processorPasses.add(execution.getExecutionId());
+                    scope.configurations.add(selected);
+                    continue;
+                }
                 String expected = "compile".equals(goal) ? project.getBuild().getOutputDirectory() : project.getBuild().getTestOutputDirectory();
                 String actual = setting(execution, evaluator, "outputDirectory", "");
                 scope.standardOutputs &= !actual.isEmpty() && new File(expected).getCanonicalFile()

@@ -145,7 +145,7 @@ def maven_modules(model):
 
 def attach_maven_native(modules, *, target, build_root, maven_argv, settings, local_repository, offline, profiles, tests, test_plugins=None, retry_reason=None):
     post = [m for m in modules if m.get("post_test_executions")
-            and (tests or "plugin-descriptor" in m.get("post_test_kinds", ()))]
+            and (tests or {"plugin-descriptor", "main-processor"}.intersection(m.get("post_test_kinds", ())))]
     native = retry_reason is not None or any(m.get("native_main_compile") or (tests and m.get("native_test_compile")) for m in modules)
     if not native and not post:
         return
@@ -160,7 +160,8 @@ def attach_maven_native(modules, *, target, build_root, maven_argv, settings, lo
     }
     kinds = {kind for m in post for kind in m.get("post_test_kinds", ())}
     before = "before-language-compiler"
-    metadata = {"types", "descriptors", "plugin-descriptor", "cleanup", "check", before}
+    metadata = {"types", "descriptors", "plugin-descriptor", "cleanup", "check", before,
+                "main-processor", "test-processor"}
     test_tree = kinds <= metadata | {"intermediate", "test-tree", "test-compiler"} and all(
         [k for k in m.get("post_test_kinds", ()) if k not in metadata][-1:]
         in ([], ["test-tree"], ["test-compiler"]) for m in post
