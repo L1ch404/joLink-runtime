@@ -13,6 +13,6 @@
   "schema_version": 1,
   "test_runner": {
     "main_class": "net.jolink.runtime.test.TestRunner",
-    "sha256": "fbb03046602a46bca0b39d246347a96067a01285a9214120a1ec1c5815fbaff5"
+    "sha256": "181fcdce3d278e8d401035872c3f864dd7ae80e047275565e591a602a4de8786"
   }
 }

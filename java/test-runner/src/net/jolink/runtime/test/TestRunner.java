@@ -242,18 +242,21 @@ public final class TestRunner {
             Object listener = registered.getConstructor().newInstance();
             coreType.getMethod("addListener", type).invoke(core, listener);
         }
-        Method run = coreType.getMethod("run", requestType);
+        Class<?> runnerType = Class.forName("org.junit.runner.Runner", true, loader);
+        Method run = coreType.getMethod("run", runnerType);
         Method classRequest = requestType.getMethod("aClass", Class.class);
         Method methodRequest = requestType.getMethod(
                 "method", Class.class, String.class);
         Result total = new Result();
         total.framework = "junit4";
+        selection:
         for (String selector : selectors) {
             Selector parsed = Selector.parse(selector);
             Class<?> testClass = Class.forName(parsed.className, false, loader);
             Object request = parsed.methodName == null
                     ? classRequest.invoke(null, testClass)
                     : methodRequest.invoke(null, testClass, parsed.methodName);
+            Object runner = requestType.getMethod("getRunner").invoke(request);
             for (String option : new String[] {"groups", "excluded_groups"}) {
                 String[] names = optionValues(option);
                 if (names.length == 0) continue;
@@ -262,10 +265,18 @@ public final class TestRunner {
                 Class<?> categoryFilter = Class.forName("org.junit.experimental.categories.Categories$CategoryFilter", true, loader);
                 Object filter = categoryFilter.getMethod("groups".equals(option) ? "include" : "exclude", Class[].class)
                     .invoke(null, (Object) categories);
-                request = requestType.getMethod("filterWith", Class.forName("org.junit.runner.manipulation.Filter", true, loader))
-                    .invoke(request, filter);
+                // Request.filterWith converts an empty category into a synthetic
+                // initializationError. Keep actual runner failures distinct.
+                try {
+                    Class.forName("org.junit.runner.manipulation.Filter", true, loader)
+                            .getMethod("apply", Object.class).invoke(filter, runner);
+                } catch (InvocationTargetException e) {
+                    if (Class.forName("org.junit.runner.manipulation.NoTestsRemainException", true, loader)
+                            .isInstance(e.getCause())) continue selection;
+                    throw e;
+                }
             }
-            Object result = run.invoke(core, request);
+            Object result = run.invoke(core, runner);
             long runCount = number(result, "getRunCount");
             long failureCount = number(result, "getFailureCount");
             long ignoreCount = number(result, "getIgnoreCount");

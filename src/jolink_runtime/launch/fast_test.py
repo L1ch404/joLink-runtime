@@ -320,6 +320,7 @@ class FastTestRunner:
         framework_options: dict[str, str] | None = None,
         output_log: TestOutputLog | None = None,
         use_manifest_only_jar: bool = True,
+        allow_empty_group: bool = False,
     ) -> FastTestResult:
         if not selectors or len(selectors) > 64:
             raise FastTestError(
@@ -586,7 +587,7 @@ class FastTestRunner:
             )
         test_count = int(terminal.get("tests", 0))
         failed_count = int(terminal.get("failed_count", 0))
-        if test_count <= 0 and failed_count <= 0:
+        if not allow_empty_group and test_count <= 0 and failed_count <= 0:
             raise FastTestError(
                 "TEST_SELECTION_EMPTY",
                 "The selected framework discovered no matching tests.",

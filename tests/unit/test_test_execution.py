@@ -310,6 +310,43 @@ def test_unimplemented_runtime_setting_only_rejects_its_selected_execution(proje
     assert error.value.context["unsupported_configuration_names"] == ["suiteXmlFiles"]
 
 
+@pytest.mark.parametrize("kind", ["surefire", "failsafe"])
+@pytest.mark.parametrize("required,distinct", [(False, False), (True, False), (False, True)])
+def test_empty_filter_cannot_hide_a_required_or_uncovered_selection(project, kind, required, distinct):
+    from jolink_runtime.launch import compile_observation
+
+    policy = "<failIfNoTests>true</failIfNoTests>" if required else ""
+    project.test_executions = (
+        execution("first", kind=kind),
+        execution("last", "**/*IT.java" if distinct else "**/*Test.java",
+                  kind=kind, extra="<groups>other</groups>" + policy),
+    )
+    selectors = ("x.FooTest", "x.BarIT") if distinct else ("x.FooTest",)
+    attempt = SimpleNamespace(tests=selectors, output_logs=(), timeout_seconds=30,
+                              owner=object(), require_not_cancelled=lambda: None)
+    counts = iter((1, 0))
+
+    def run(**kwargs):
+        n = next(counts)
+        compile_observation.runner_started({"java_version": "1.8.0" if n else "17"})
+        return FastTestResult("id", "junit5", n, n, 0, 0, 0, 0, True, 1, (), False, Path("log"))
+
+    def check():
+        return run_test_executions(SimpleNamespace(run=run), project, attempt, project.module_root / "run")
+
+    details = {}
+    with compile_observation.observe(details):
+        if required or distinct:
+            with pytest.raises(FastTestError) as error:
+                check()
+            assert error.value.error_code == "TEST_SELECTION_EMPTY"
+        else:
+            result, ids, _ = check()
+            assert ids == ["first", "last"] and result.tests == 1 and result.passed
+            assert details["environment"]["test_jvm"]["major"] == 8
+            assert [v["tests"] for v in details["environment"]["test_executions"]] == [1, 0]
+
+
 def test_groups_share_timeout_and_aggregate_failures(project, monkeypatch):
     project.test_executions = (execution(), execution("it", "**/*IT.java"))
     calls = []

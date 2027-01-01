@@ -18,6 +18,11 @@ from .test_output import TestOutputLog
 from .toolchain import java_executable_path
 from .jpms_runtime import MergedTestModule, compiler_vm_arguments, module_runtime, module_vm_arguments
 
+_FRAMEWORK_FILTERS = {
+    "groups": "groups", "excludedGroups": "excluded_groups",
+    "includeJUnit5Engines": "include_engines", "excludeJUnit5Engines": "exclude_engines",
+}
+
 _DEVELOPMENT_DEFAULTS = {
     "parallel": {"none", "false"},
     "threadCount": {"1"},
@@ -238,12 +243,7 @@ def runtime_options(execution, project, *, java_home=None):
     system.update(execution.get("userPropertiesPrivate", {}))
     args.extend("-D" + key + "=" + value for key, value in system.items())
     framework = {}
-    for source, target in (
-        ("groups", "groups"),
-        ("excludedGroups", "excluded_groups"),
-        ("includeJUnit5Engines", "include_engines"),
-        ("excludeJUnit5Engines", "exclude_engines"),
-    ):
+    for source, target in _FRAMEWORK_FILTERS.items():
         node = config.find(source)
         if node is not None:
             framework[target] = (
@@ -331,6 +331,8 @@ def run_test_executions(runner, project, attempt, directory):
         if extra and hasattr(project.compiler, "runtime_classpath"):
             extra = project.compiler.runtime_classpath(extra)
         group_directory = directory if len(groups) == 1 else directory / str(index)
+        if len(groups) > 1:
+            options["allow_empty_group"] = True
         output_log = TestOutputLog(group_directory / "test.log", (execution or {}).get("id", ""))
         attempt.output_logs += (output_log,)
         dependencies = project.runtime_classpath
@@ -400,6 +402,22 @@ def run_test_executions(runner, project, attempt, directory):
     first = results[0]
     if len(results) == 1:
         return first, ids, sorted(notices)
+    # The framework may apply a category/tag filter after the lifecycle
+    # matched the class. An empty execution cannot cover another selector.
+    missing = set(attempt.tests)
+    for (execution, selectors), result in zip(groups, results):
+        if result.tests or result.failed_count:
+            missing.difference_update(selectors)
+        elif execution:
+            config = ET.fromstring(execution.get("configurationPrivate", "<configuration/>"))
+            filtered = any(config.find(name) is not None for name in _FRAMEWORK_FILTERS)
+            required = ("failIfNoTests", "failIfNoSpecifiedTests", "failIfNoSpecifiedTestsDeprecated")
+            if not filtered or any(_text(config, name).lower() == "true" for name in required):
+                raise FastTestError("TEST_SELECTION_EMPTY", "A required test execution discovered no matching tests.",
+                                    context={"test_execution_id": execution["id"]})
+    if missing:
+        raise FastTestError("TEST_SELECTION_EMPTY", "The selected framework discovered no matching tests.")
+    observation.runner_results(results)
     failures = [failure for result in results for failure in result.failures]
     merged = replace(
         first,

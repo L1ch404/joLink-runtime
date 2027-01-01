@@ -174,3 +174,15 @@ def runner_started(frame):
         return
     info = details.setdefault("environment", {}).setdefault("test_jvm", {})
     info.update(started=True, home=frame.get("java_home"), major=_major(frame.get("java_version")))
+
+
+def runner_results(results):
+    """A final empty filter group must not replace the JVM that ran the tests."""
+    details = _current.get()
+    if details is None or len(results) < 2:
+        return
+    env = details.get("environment", {})
+    for info, result in zip(env.get("test_executions", ()), results):
+        info["tests"] = result.tests
+        if result.tests or result.failed_count:
+            env["test_jvm"] = info

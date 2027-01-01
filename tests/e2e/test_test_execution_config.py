@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 import anyio
 import pytest
-from java_support import open_mcp_session, require_real_mcp_java_e2e, temporary_stderr
+from java_support import call_workflow, open_mcp_session, require_real_mcp_java_e2e, temporary_stderr
 from test_build_configuration_mcp import project_fixture
 
 
@@ -74,6 +74,52 @@ async def run(session, project, selectors, **options):
                 ).structuredContent
             )
     return await read_test_evidence(session, result["test_run_id"])
+
+
+@pytest.mark.mcp_java_e2e
+def test_junit4_empty_first_category_is_not_a_synthetic_initialization_failure(tmp_path):
+    env = environment(tmp_path)
+    root, _, pom, _, _ = project_fixture(tmp_path, "maven", False)
+    pom.write_text(pom.read_text().replace("3.2.5</version><configuration>", """3.2.5</version>
+<executions>
+ <execution><id>default-test</id><configuration><groups>example.ReadyTest$Other</groups></configuration></execution>
+ <execution><id>second</id><phase>test</phase><goals><goal>test</goal></goals>
+   <configuration><groups>example.ReadyTest$Included</groups>
+   <systemPropertyVariables><lane>second</lane></systemPropertyVariables></configuration></execution>
+</executions><configuration>"""))
+    tests = root / "src/test/java/example"
+    (tests / "ReadyTest.java").write_text("""package example;
+public class ReadyTest {
+ public interface Other {}
+ public interface Included {}
+ @org.junit.Test @org.junit.experimental.categories.Category(Included.class)
+ public void ok(){ org.junit.Assert.assertEquals("second", System.getProperty("lane")); }
+ @org.junit.Test public void excluded(){ org.junit.Assert.fail("must stay excluded"); }
+}""")
+    (tests / "BrokenTest.java").write_text("""package example;
+@org.junit.experimental.categories.Category(ReadyTest.Included.class)
+public class BrokenTest {
+ @org.junit.BeforeClass public static void init(){ throw new IllegalStateException("real init failure"); }
+ @org.junit.Test public void test(){}
+}""")
+    native_tests(root, env, ["test"], ["-Dtest=example.ReadyTest", "-Dsurefire.failIfNoSpecifiedTests=false"])
+    report = ET.parse(root / "target/surefire-reports/TEST-example.ReadyTest.xml")
+    assert [t.get("name") for t in report.iter("testcase")] == ["ok"]
+
+    async def scenario():
+        with temporary_stderr() as log:
+            async with open_mcp_session(log, environment=env) as session:
+                async def selected(name):
+                    return await call_workflow(session, "java_run_tests", dict(project_path=str(root), tests=[name]))
+                passed = await selected("example.ReadyTest")
+                assert passed["passed"] and passed["tests"] == 1, passed
+                assert len(passed["test_execution_ids"]) == 2
+                empty = await selected("example.ReadyTest#excluded")
+                assert not empty["ok"] and empty["error_code"] == "TEST_SELECTION_EMPTY", empty
+                failed = await selected("example.BrokenTest")
+                assert failed["failed"] == 1 and "real init failure" in str(failed), failed
+
+    anyio.run(scenario)
 
 
 @pytest.mark.mcp_java_e2e
