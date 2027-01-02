@@ -1,8 +1,48 @@
 # joLink 兼容性跟进 · 2026 年 12 月
 
-更新：2026-12-31。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
+更新：2027-01-02。此处接续[旧文档](java-compatibility-followup-2026-09.md)，保留原 U 编号。日期较早的章节保留当时的证据，不代表当前仍有同样的阻塞。
 
 长期处理方法与执行顺序见[Java 构建兼容性方案](java-build-compatibility-strategy.zh-CN.md)。本页保留具体项目、复现证据和未解决项。
+
+<a id="large-28"></a>
+
+## 2027-01-02：28 个大型项目复验（U36–U38）
+
+基线 `166379b` → `54e89ac`，macOS arm64，真实 stdio MCP。原有 18 个问题项目中，**11 个已验证全链路 JDT，7 个仍需原生编译**。Redisson 原先缺少可比选测，补测后另计 1 个，因此下列跟进共 8 个项目。原有 7 个全链路 JDT 项目均未退步。
+
+原来有原生选测对照的 23 个项目中，全链路 JDT 从 7 个增至 17 个。补齐 PDFBox 对照及 JavaParser、Log4j2 独立测试模块后，共 20/28。下文的用例数只表示指定测试实际通过，**原生回退通过不计 JDT 通过**。项目链接均固定到本轮提交。
+
+<a id="u36"></a>
+
+### U36 · ECJ 与 javac 的表达式和泛型检查差异（未解决）
+
+| 项目 / 模块 | 触发位置与复现条件 | 当前结果 |
+|---|---|---|
+| [Hutool `d57de399`](https://github.com/dromara/hutool/tree/d57de39963f6b83c6c91ddfbb42a74ec3a736e8f) / `hutool-core` | JDK 8。`AbsTable.java:128` 用参数化外部类名构造成员类；`LocalDateTimeUtil.java:286` 对 `CharSequence` 做字符串 `+=`。 | 主编译、测试与应用均走 Maven；`CoordinateUtilTest` 7/7。 |
+| [jOOQ `be95a8d0`](https://github.com/jOOQ/jOOQ/tree/be95a8d0fa337719989c2b96050280b73ba9f925) / `jOOQ` | JDK 17。`SelectQueryImpl.java:4378,4383,4388` 的 `add` 重载歧义。最小例中去掉前面的泛型重载调用就不再复现。 | 主编译和应用走 Maven；该模块没有独立选测对照。 |
+| [Iceberg `5f7c992c`](https://github.com/apache/iceberg/tree/5f7c992ca673bf41df1d37543b24d646c24568a9) / `core` | JDK 17，release 11。`PartitionsTable.java:169` 的自引用泛型上界与通配符返回值不兼容；测试源码另有 `validatePartition` 调用报错。 | 主编译、测试与应用均走 Gradle；`TestLocationUtil` 5/5。变体 JAR 取旧文件及无改动复编已修，不能与此混算。 |
+| [RxJava `148378c5`](https://github.com/ReactiveX/RxJava/tree/148378c5fa8079e3495998f56ade42a4fd925021) | JDK 17，Java 8 源级别。`FlowableAmbTest:411`、`ObservableAmbTest:244`、`SingleAmbTest:258` 的通配捕获与 `assertResult(1)` 不匹配。 | 主编译和应用走 JDT；测试编译走 Gradle，`ParameterNamesInClassesTest` 1/1。 |
+| [Redisson `f3174ae8`](https://github.com/redisson/redisson/tree/f3174ae8ab0dd9c79abc188758b8d64b94d0c2a0) / `redisson`（补测） | 默认跳过测试。补测用 JDK 21、`-Punit-test -Dmaven.compiler.testRelease=21`；`RedisDockerTest.java:285,427` 的嵌套泛型在 `callback.accept` 处不匹配。 | 原 JDK 17 主编译和应用走 JDT；补测走 Maven，`Kryo5CodecTest` 2/2。 |
+
+RxJava 和 Redisson 的失败发生在编译整个测试源码集时，报错类并非请求运行的测试类。U36 和 U37 每个项目都选取了代表性报错，脱离 joLink 独立复编：同一源码级别和依赖下，javac 通过，ECJ 3.46.0、3.47.0 均拒绝。不按项目改写源码或放宽类型检查。
+
+<a id="u37"></a>
+
+### U37 · Spoon 主编译时 ECJ 要求解析可选依赖 XZ（未解决）
+
+[Spoon `a0e71859`](https://github.com/INRIA/spoon/tree/a0e718597fe870db73a0a4041dcd75f5a8255159)，JDK 17。`SerializationModelStreamer.java:50` 使用 commons-compress 的 `LZMACompressorOutputStream`。ECJ 要求其泛型父类引用的 `org.tukaani.xz.LZMAOutputStream`，但 XZ 只在测试范围。主编译、测试和应用走 Maven，`TopLevelTypeTest` 1/1。此前监听器读取不存在的服务文件是另一个问题，已在 `7e35afe` 修复。
+
+**必须保留反例**：仅使用外层流类型时应能编译；真正调用返回缺失类型的方法时，即使赋给 `Object`，也应与 javac 一样拒绝。直接补入 XZ 或只设访问限制都可能让后一种代码错误通过，不能把测试类路径并入主编译。
+
+<a id="u38"></a>
+
+### U38 · Java 5 编译目标（暂缓）
+
+[Commons Math `16abfe5d`](https://github.com/apache/commons-math/tree/16abfe5de688cc52fb0396e0609cb33044b15653) 根模块的 `BrentSolverTest` 6/6，[iText `0231a60e`](https://github.com/itext/itextpdf/tree/0231a60e92a1968601d1d7779dc3f57f1274f32f) 的 `itext` 模块 `GlyphTextRenderListenerTest` 3/3。两者均用 JDK 8 构建，但有效 `source/target` 是 1.5，当前 ECJ 最低支持 Java 8。保留 Maven 原生编译，不上调项目目标版本。以后若重新评估，需验证源级别及 class 主版本 49。
+
+### 复验标准
+
+先对照原生编译和候选 ECJ，再用固定提交跑真实 MCP：`java_compile`、`java_run_tests`、`java_start_app`、`java_apply_changes` 和 `java_restart_app`。核对主、测试和应用各自的后端、选测计数和代码生效情况，验证无改动复跑、重开均不重编。jOOQ 须补齐选测对照后才能计入全链路通过。
 
 ## 12 月 31 日：Native Seed 暂缓产品化
 
